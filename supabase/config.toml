@@ -1,0 +1,7 @@
+# Supabase 로컬 프로젝트 설정 (CLI용).
+# 원격 프로젝트 연결: `npx supabase link --project-ref <your-project-ref>`
+project_id = "resume-drawer"
+
+[db]
+# 원격과 맞추는 PostgreSQL major 버전
+major_version = 15

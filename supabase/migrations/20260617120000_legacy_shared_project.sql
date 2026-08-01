@@ -1,0 +1,11 @@
+-- placeholder — 실행되는 SQL 없음.
+--
+-- 이 Supabase 프로젝트는 다른 프로젝트와 함께 쓰고 있어서,
+-- 원격 supabase_migrations.schema_migrations 에 이력서랍 것이 아닌 버전이 5개 남아 있다.
+-- 로컬에 같은 버전의 파일이 없으면 `supabase db push` 가
+--   "Remote migration versions not found in local migrations directory"
+-- 로 시작도 못 하고 멈춘다.
+--
+-- 원격 히스토리를 지우는 `migration repair --status reverted` 는 그 다른 프로젝트 쪽을
+-- 망가뜨리므로, 원격 DB 를 건드리지 않고 로컬 히스토리만 맞추는 빈 파일을 둔다.
+-- 배경·절차: docs/운영/이력서랍_셋업_배포_런북.md §3

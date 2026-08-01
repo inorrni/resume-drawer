@@ -1,0 +1,20 @@
+.DS_Store
+.obsidian/
+docs/
+.claude/
+
+# 제3자가 쓴 채용공고 원문 — 리포에 담을 성격이 아니다
+Clippings/
+# 작업 지침. docs/ 경로를 다수 참조하는데 docs 는 리포에 없어 빼 둔다.
+# 추적하려면 이 줄만 지우면 된다.
+CLAUDE.md
+# 검증·배포 스크립트 — 실볼트 경로와 로컬 토큰에 묶여 있어 로컬 전용으로 둔다
+scripts/
+# TypeScript 증분 빌드 캐시 — 빌드마다 바뀐다
+*.tsbuildinfo
+
+# Supabase Edge Function 로컬 시크릿 (절대 커밋 금지)
+supabase/.env
+supabase/functions/.env
+# EF 스모크 테스트용 로그인 정보 (scripts/ef1-smoke.sh)
+supabase/.smoke.env
