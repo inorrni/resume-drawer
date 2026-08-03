@@ -502,6 +502,9 @@ export function JobsView() {
             원하는 공고를 탐색하고, 나에게 맞는 기회를 찾아보세요.
           </p>
         </div>
+        {/* 2026-08-03: '저장된 검색'·'맞춤 추천' 버튼 제거(요청).
+            둘 다 onClick 이 없는 목업 잔재였다 — 눌러도 아무 일이 없었다.
+            맞춤 추천 목록 자체는 아래 '맞춤 추천 공고' 섹션에 그대로 있다.
         <div className="flex gap-[10px]">
           <button className="flex items-center gap-[7px] h-10 px-4 border border-[#e0dccf] rounded-[10px] bg-white text-[13px] font-semibold text-[#4a483f] cursor-pointer hover:bg-[#f3f1ea]">
             <Icon name="bookmark" />
@@ -511,7 +514,7 @@ export function JobsView() {
             <Icon name="wand" />
             맞춤 추천
           </button>
-        </div>
+        </div> */}
       </div>
 
       {/* 자동수집 상태 — 연동 서비스에서 저장한 조건으로 주기마다 수집 */}

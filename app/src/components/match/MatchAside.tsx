@@ -50,6 +50,16 @@ export interface CardDragPayload {
   text: string
 }
 
+/**
+ * 추천 근거 경험을 **별도 섹션**으로 위에 얹던 구조를 껐다(2026-08-02 지시).
+ *
+ * 왜: 같은 승인 카드가 위(추천)·아래(승인 목록) 두 곳에 나뉘어, 어느 쪽을 만져야 초안에
+ * 들어가는지 헷갈렸다. 이제 **한 목록**에 추천을 위로 정렬해 체크된 채로 두고, 그 밖의 카드를
+ * 체크 해제 상태로 아래에 잇는다 — 순서가 곧 추천이고, 체크가 곧 근거다.
+ * 되살리려면 `true` 로. 아래 `selectable && SHOW_SPLIT_RECO` 블록이 옛 추천 섹션이다.
+ */
+const SHOW_SPLIT_RECO = false
+
 export function MatchAside({
   byProject = false,
   selectable = false,
@@ -65,16 +75,80 @@ export function MatchAside({
   const { data: cards, isLoading } = useCards()
   const approved = (cards ?? []).filter((c) => c.status === 'approved')
   const [openId, setOpenId] = useState<string | null>(null)
+  /**
+   * 접어 둔 프로젝트 그룹(2026-08-02 지시). 기본은 전부 펼침 —
+   * 접힌 것만 담아 두면 카드가 늘어도 처음 보이는 모습이 지금과 같다.
+   */
+  const [closedGroups, setClosedGroups] = useState<string[]>([])
+  const toggleGroup = (p: string) =>
+    setClosedGroups((s) => (s.includes(p) ? s.filter((x) => x !== p) : [...s, p]))
+  /**
+   * 사용법 설명은 기본으로 접어 둔다(2026-08-02 지시) — 항상 떠 있으면 카드 목록을 밀어낸다.
+   * 제목 옆 물음표로 펼친다. 상시 정보(기준 문항·매칭 사유·8장 경고)는 접지 않는다.
+   */
+  const [helpOpen, setHelpOpen] = useState(false)
   // 추천 근거 경험(EF5) — 자소서 화면이 계산한 것을 승인 경험카드 **위**에 얹는다(2026-07-29 지시).
   const { reco } = useReco()
-  /** 체크한 카드. 체크된 카드를 끌면 체크된 전부가 함께 간다. */
-  const [picked, setPicked] = useState<string[]>([])
+  /**
+   * 체크한 카드. 체크된 카드를 끌면 체크된 전부가 함께 간다.
+   *
+   * 2026-08-02: 자소서 화면(`selectable`)에서는 **추천 근거 경험과 같은 선택 상태**를 쓴다.
+   * 그 전에는 이 목록의 체크가 로컬 state 에만 남아 **초안 생성 근거(EF6 `card_ids`)에는
+   * 들어가지 않았다** — 체크 옆 설명은 "초안에 함께 넣을 카드"인데 실제로는 드래그 묶음일
+   * 뿐이었다. 추천에 안 올라온 카드를 근거로 쓰고 싶어도 방법이 없었다.
+   * 이력서 화면(`selectable=false`)은 체크 자체가 없으므로 로컬 state 를 그대로 쓴다.
+   */
+  // 원본(로컬 state 만 쓰던 코드) — 되살릴 때 아래 두 줄로 되돌린다.
+  // const [picked, setPicked] = useState<string[]>([])
+  // const togglePick = (id: string) =>
+  //   setPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
+  const [localPicked, setLocalPicked] = useState<string[]>([])
+  /** 자소서 화면이 선택 상태의 주인일 때만 공유한다(패널 단독으로는 초안을 만들 수 없다). */
+  const shared = selectable && !!reco.onTogglePick
+  const picked = shared ? reco.picked : localPicked
   const togglePick = (id: string) =>
-    setPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
+    shared
+      ? reco.onTogglePick?.(id)
+      : setLocalPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
 
-  /** 추천에 올라온 카드는 아래 목록에서 뺀다 — 같은 카드가 두 번 보이면 어느 쪽을 끌지 헷갈린다. */
   const recoIds = new Set(selectable ? reco.matches.map((m) => m.card_id) : [])
-  const shown = approved.filter((c) => !recoIds.has(c.id))
+  /**
+   * 카드 id → 이 초안에서의 인용 번호(C1 …). 2026-08-03 요청 —
+   * 본문의 `[C1]` 과 카드 목록을 눈으로 잇는 유일한 표시다(예전에는 근거 인용 칩에만 있었다).
+   * 한 카드가 여러 번 인용되면 번호를 모아 보여 준다.
+   */
+  const citeById = new Map<string, string[]>()
+  for (const c of reco.citations) {
+    const list = citeById.get(c.card_id)
+    if (list) list.push(c.marker)
+    else citeById.set(c.card_id, [c.marker])
+  }
+  /** 추천 메타(일치도·덮은 요구) — 한 목록으로 합치면서 해당 카드 행에 함께 보여 준다. */
+  const recoById = new Map(reco.matches.map((m) => [m.card_id, m]))
+
+  // 원본(추천을 위 섹션에 따로 두고 아래 목록에서 빼던 코드):
+  //   /** 추천에 올라온 카드는 아래 목록에서 뺀다 — 같은 카드가 두 번 보이면 어느 쪽을 끌지 헷갈린다. */
+  //   const shown = approved.filter((c) => !recoIds.has(c.id))
+  const shown = SHOW_SPLIT_RECO ? approved.filter((c) => !recoIds.has(c.id)) : approved
+
+  /**
+   * 목록 순서 — **추천을 위로(매칭 점수 순), 나머지는 그 아래로**(2026-08-02 지시).
+   * 추천은 이미 체크된 상태로 올라오고(자소서 화면이 매칭 결과로 `picked` 를 채운다),
+   * 그 밖의 카드는 체크 해제 상태로 이어진다. 목록을 둘로 나누지 않는 이유는 아래 주석 참조.
+   */
+  const ordered =
+    SHOW_SPLIT_RECO || !selectable || reco.matches.length === 0
+      ? shown
+      : [...shown].sort((a, b) => {
+          const rank = (id: string) => {
+            const i = reco.matches.findIndex((m) => m.card_id === id)
+            return i < 0 ? Number.MAX_SAFE_INTEGER : i
+          }
+          return rank(a.id) - rank(b.id)
+        })
+
+  /** 이 목록에서 체크된 카드. 표시·해제는 목록에 보이는 것만 다룬다. */
+  const shownPicked = ordered.filter((c) => picked.includes(c.id))
   /** 카드 id → 카드. 추천 목록은 요약만 갖고 있어서, 끌 때 쓸 STAR 서술은 여기서 찾는다. */
   const byId = new Map(approved.map((c) => [c.id, c]))
 
@@ -99,7 +173,7 @@ export function MatchAside({
   /** 프로젝트 → 카드. 카드 순서는 원래 목록 순서를 유지하고, 그룹은 먼저 나온 순서대로. */
   const groups = useMemo(() => {
     const m = new Map<string, Card[]>()
-    for (const c of shown) {
+    for (const c of ordered) {
       const p = projectOf(c)
       const list = m.get(p)
       if (list) list.push(c)
@@ -114,15 +188,18 @@ export function MatchAside({
       {/* ── 추천 근거 경험 (EF5) ──
           자소서 화면이 계산한 결과를 승인 경험카드 위에 얹는다. 여기 체크는 **AI 초안의 근거**이고,
           아래 승인 카드의 체크는 **함께 끌 카드**다 — 쓰임이 달라 문구로 구분해 둔다. */}
-      {selectable && (
+      {selectable && SHOW_SPLIT_RECO && (
         <div className="px-[18px] pt-[18px] pb-4 border-b border-[#f0eee6]">
           <div className="flex items-center gap-[7px]">
             <span className="w-[28px] h-[28px] rounded-[9px] bg-[#eef1e9] grid place-items-center text-brand">
               <Icon name="target" />
             </span>
             <span className="flex-1 text-[15px] font-bold text-heading">추천 근거 경험</span>
+            {/* 2026-08-02: 선택에는 아래 승인 목록에서 체크한 카드도 들어온다 —
+                `선택 N / 추천 M` 은 N>M 이 되어 맞지 않으므로 근거 장수로 바꿨다.
+                원본: 선택 <b>{reco.picked.length}</b> / {reco.matches.length} */}
             <span className="text-[11.5px] text-[#8a877d]">
-              선택 <b className="text-brand">{reco.picked.length}</b> / {reco.matches.length}
+              근거 <b className="text-brand">{reco.picked.length}</b>장 · 추천 {reco.matches.length}
             </span>
           </div>
 
@@ -142,6 +219,15 @@ export function MatchAside({
               '문항을 선택하면 그 문항에 맞춰 다시 추천합니다.'
             )}
           </p>
+
+          {/* EF6 는 `card_ids` 를 앞에서 8장만 받는다(generate-document:148). 조용히 잘리면
+              "체크했는데 안 들어갔다"가 되므로 화면에서 먼저 알린다(2026-08-02). */}
+          {reco.picked.length > 8 && (
+            <p className="mt-0 mb-3 px-[10px] py-2 rounded-[8px] bg-[#faf6ea] border border-[#ece2c8] text-[11px] text-[#8a6d2c] leading-[1.5]">
+              근거 카드는 <b>최대 8장</b>까지 초안에 들어갑니다. 지금 {reco.picked.length}장이
+              선택돼 <b>앞 8장만</b> 쓰입니다 — 체크를 줄이면 원하는 카드를 확실히 넣을 수 있어요.
+            </p>
+          )}
 
           {reco.loading ? (
             <p className="m-0 text-xs text-[#8a877d]">매칭 계산 중...</p>
@@ -186,9 +272,19 @@ export function MatchAside({
                       </span>
                     </div>
                     <div className="text-[12.5px] font-bold text-heading leading-[1.35] break-words">
+                      {citeById.get(m.card_id)?.map((mk) => (
+                        <span
+                          key={mk}
+                          title="이 카드가 초안에서 인용된 번호"
+                          className="mr-[5px] align-middle text-[10px] font-extrabold text-brand bg-[#eef2e8] border border-[#d7e0cd] px-[5px] py-[1px] rounded-[5px]"
+                        >
+                          {mk}
+                        </span>
+                      ))}
                       {m.title}
                     </div>
-                    {m.period && <div className="text-[10px] text-[#a8a599]">{m.period}</div>}
+                    {/* 2026-08-03: 카드 기간 표시 제거(요청).
+                        {m.period && <div className="text-[10px] text-[#a8a599]">{m.period}</div>} */}
                     {/* 문항 키워드로 덮은 용어는 굵게 — 공고 요구만 덮은 카드와 구분된다. */}
                     <div className="text-[10px] text-[#5a7a5f] border-t border-[#f0eee6] pt-[6px] leading-[1.4]">
                       덮은 요구:{' '}
@@ -217,28 +313,88 @@ export function MatchAside({
             <Icon name="layers" />
           </span>
           <span className="flex-1 text-[15px] font-bold text-heading">승인 경험카드</span>
+          {/* 원본(추천을 뺀 장수를 세던 표기): {shown.length}장{recoIds.size > 0 && ` (추천 ${recoIds.size}장 제외)`} */}
           <span className="text-[11.5px] text-[#8a877d]">
-            {shown.length}장{recoIds.size > 0 && ` (추천 ${recoIds.size}장 제외)`}
+            {ordered.length}장{recoIds.size > 0 && ` · 추천 ${recoIds.size}장`}
           </span>
+          <button
+            onClick={() => setHelpOpen((v) => !v)}
+            title={helpOpen ? '사용법 접기' : '사용법 보기'}
+            aria-expanded={helpOpen}
+            className={cn(
+              'flex-none w-[20px] h-[20px] grid place-items-center rounded-full border cursor-pointer',
+              helpOpen
+                ? 'border-brand text-brand bg-[#eef2e8]'
+                : 'border-[#e0dccf] text-[#a8a599] bg-white hover:text-[#5a5647] hover:border-[#d7e0cd]',
+            )}
+          >
+            <Icon name="qa" />
+          </button>
         </div>
-        <p className="mt-[10px] mb-0 text-[11.5px] text-[#8a877d] leading-[1.55]">
-          {hint ?? (
-            <>
-              카드를 <b>에디터로 끌어다 놓으면</b> 그 경험의 서술이 초안에 삽입됩니다.
-              {selectable && (
+
+        {/* 원본 — 설명이 항상 펼쳐져 있던 코드(2026-08-02 이전):
+            <p className="mt-[10px] mb-0 …">{hint ?? (…)}</p> */}
+        {helpOpen && (
+          <p className="mt-[10px] mb-0 px-[10px] py-2 rounded-[8px] bg-[#faf9f4] border border-[#f0eee6] text-[11.5px] text-[#8a877d] leading-[1.55]">
+            {hint ?? (
+              <>
+                카드를 <b>에디터로 끌어다 놓으면</b> 그 경험의 서술이 초안에 삽입됩니다.
+                {selectable && (
+                  <>
+                    {' '}
+                    AI 가 공고·문항에 맞춰 고쳐 쓰며, <b>여러 장을 체크해 끌면</b> 한 문단으로
+                    합칩니다.
+                    {/* 2026-08-02: 추천 섹션을 없애고 한 목록으로 합쳤다 — 순서가 곧 추천, 체크가 곧 근거. */}
+                    <br />
+                    <b>체크한 카드만 AI 초안 생성의 근거</b>로 쓰입니다. 문항에 맞는 카드를{' '}
+                    <b>위로 올려 미리 체크</b>해 두었고, 그 밖의 카드는 필요하면 직접 체크하세요.
+                  </>
+                )}
+              </>
+            )}
+          </p>
+        )}
+
+        {/* 추천이 정말 "이 문항"을 따라가는지 보이게 기준을 밝힌다 — EF5 는 공고 요구용어에
+            문항 키워드를 더해 매칭한다. 옛 추천 섹션에 있던 줄을 여기로 옮겼다(2026-08-02). */}
+        {selectable && !SHOW_SPLIT_RECO && (
+          <>
+            <p className="mt-[6px] mb-0 text-[11px] text-[#8a877d] leading-[1.55]">
+              {reco.loading ? (
+                '매칭 계산 중...'
+              ) : reco.questionLabel ? (
                 <>
-                  {' '}
-                  AI 가 공고·문항에 맞춰 고쳐 쓰며, <b>여러 장을 체크해 끌면</b> 한 문단으로 합칩니다.
+                  기준 문항: <b>{reco.questionLabel}</b>
+                  {reco.terms.length > 0 && <> · 키워드 {reco.terms.join(', ')}</>}
                 </>
+              ) : (
+                '문항을 선택하면 그 문항에 맞춰 다시 정렬합니다.'
               )}
-            </>
-          )}
-        </p>
-        {selectable && picked.length > 0 && (
+            </p>
+            {!reco.loading && reco.matches.length === 0 && reco.message && (
+              <p className="mt-[6px] mb-0 text-[11px] text-[#8a877d] leading-[1.55]">
+                {reco.message}
+              </p>
+            )}
+            {/* EF6 는 `card_ids` 를 앞에서 8장만 받는다(generate-document:148).
+                조용히 잘리면 "체크했는데 안 들어갔다"가 되므로 화면에서 먼저 알린다. */}
+            {picked.length > 8 && (
+              <p className="mt-2 mb-0 px-[10px] py-2 rounded-[8px] bg-[#faf6ea] border border-[#ece2c8] text-[11px] text-[#8a6d2c] leading-[1.5]">
+                근거 카드는 <b>최대 8장</b>까지 초안에 들어갑니다. 지금 {picked.length}장이 선택돼{' '}
+                <b>위에서 8장만</b> 쓰입니다.
+              </p>
+            )}
+          </>
+        )}
+        {/* 원본 — 로컬 state 를 통째로 비우던 코드(선택 상태 공유 전).
+            {selectable && picked.length > 0 && … <button onClick={() => setPicked([])}> */}
+        {selectable && shownPicked.length > 0 && (
           <div className="mt-2 flex items-center gap-2">
-            <span className="text-[11px] font-bold text-brand">{picked.length}장 선택됨</span>
+            <span className="text-[11px] font-bold text-brand">
+              {shownPicked.length}장 선택됨 · 초안 근거에 포함
+            </span>
             <button
-              onClick={() => setPicked([])}
+              onClick={() => shownPicked.forEach((c) => togglePick(c.id))}
               className="h-6 px-2 border border-[#e0dccf] rounded-[6px] bg-white text-[10.5px] text-[#5a5647] cursor-pointer hover:bg-[#f3f1ea]"
             >
               선택 해제
@@ -250,37 +406,64 @@ export function MatchAside({
       <div className="px-[18px] py-4 flex flex-col gap-[10px]">
         {isLoading ? (
           <p className="m-0 text-xs text-[#8a877d]">불러오는 중...</p>
-        ) : shown.length === 0 ? (
+        ) : ordered.length === 0 ? (
           <p className="m-0 text-xs text-[#8a877d] leading-[1.7]">
             {approved.length === 0 ? (
               <>
-                승인된 카드가 없습니다. <b>AI 경험카드 관리</b>에서 후보를 검토하고 승인해 주세요.
+                승인된 카드가 없습니다. <b>경험카드 관리</b>에서 후보를 검토하고 승인해 주세요.
               </>
             ) : (
               <>승인된 카드가 모두 위 추천에 올라와 있습니다.</>
             )}
           </p>
         ) : (
-          // `shown` = 추천에 올라온 카드를 뺀 목록. `approved` 를 그대로 쓰면 추천 카드가 여기 또 나온다.
-          (byProject ? groups : [{ project: '', cards: shown }]).flatMap((g) => [
-            // 프로젝트 구분선 — 묶어 보여 줄 때만.
+          // `ordered` = 승인 카드 전체를 **추천 먼저**로 정렬한 목록(2026-08-02).
+          // 원본: [{ project: '', cards: shown }] — 추천을 뺀 목록이었다.
+          (byProject ? groups : [{ project: '', cards: ordered }]).flatMap((g) => {
+          // 프로젝트별로 접었다 펼 수 있다(2026-08-02 지시) — 프로젝트가 여럿이면
+          // 관심 없는 묶음이 목록을 밀어낸다. 그룹으로 묶지 않을 때(`byProject=false`)는
+          // 접을 대상이 없으므로 항상 펼친 것으로 둔다.
+          const closed = !!g.project && closedGroups.includes(g.project)
+          const groupPicked = g.cards.filter((c) => picked.includes(c.id)).length
+          return [
+            // 프로젝트 구분선 — 묶어 보여 줄 때만. 원본은 토글이 없는 `div` 였다.
             ...(g.project
               ? [
-                  <div key={`h:${g.project}`} className="flex items-center gap-[7px] pt-1">
+                  <button
+                    key={`h:${g.project}`}
+                    onClick={() => toggleGroup(g.project)}
+                    aria-expanded={!closed}
+                    title={closed ? '펼치기' : '접기'}
+                    className="flex items-center gap-[7px] pt-1 w-full p-0 bg-transparent border-none cursor-pointer text-left"
+                  >
+                    <span
+                      className={cn(
+                        'flex flex-none text-[#a8a599] transition-transform',
+                        closed ? '' : 'rotate-90',
+                      )}
+                    >
+                      <Icon name="chevR" />
+                    </span>
                     <span className="text-[11.5px] font-bold text-[#5a5647] break-words">
                       {g.project}
                     </span>
                     <span className="text-[10.5px] text-[#a8a599] flex-none">
                       {g.cards.length}장
+                      {/* 접힌 채로도 이 묶음에 선택된 카드가 있는지 보이게 한다. */}
+                      {closed && groupPicked > 0 && (
+                        <b className="text-brand"> · 선택 {groupPicked}</b>
+                      )}
                     </span>
                     <span className="flex-1 h-px bg-[#f0eee6]" />
-                  </div>,
+                  </button>,
                 ]
               : []),
-            ...g.cards.map((c) => {
+            ...(closed ? [] : g.cards).map((c) => {
             const open = openId === c.id
             const sel = picked.includes(c.id)
             const result = c.result_metric || c.result_narrative
+            /** 이 카드가 EF5 추천에 올라왔으면 일치도·덮은 요구를 함께 보여 준다. */
+            const rec = recoById.get(c.id)
             return (
               <div
                 key={c.id}
@@ -288,7 +471,9 @@ export function MatchAside({
                 onDragStart={(e) => {
                   // 체크된 카드를 끌면 체크된 전부가, 아니면 이 카드 하나만 간다.
                   const ids =
-                    sel && picked.length > 0 ? shown.filter((x) => picked.includes(x.id)).map((x) => x.id) : [c.id]
+                    sel && picked.length > 0
+                      ? ordered.filter((x) => picked.includes(x.id)).map((x) => x.id)
+                      : [c.id]
                   const payload = dragPayload(ids)
                   e.dataTransfer.setData(CARD_DRAG_TYPE, JSON.stringify(payload))
                   // 예전에는 문장만 실었다 — 여러 장을 AI 로 합치려면 id 가 필요해 형식을 바꿨다(2026-07-29).
@@ -310,7 +495,7 @@ export function MatchAside({
                         e.stopPropagation()
                         togglePick(c.id)
                       }}
-                      title="초안에 함께 넣을 카드로 선택"
+                      title="AI 초안의 근거로 선택 (끌면 체크된 카드가 함께 갑니다)"
                       className={cn(
                         'mt-[2px] w-[16px] h-[16px] flex-none rounded-[4px] grid place-items-center text-[10px] font-bold cursor-pointer',
                         sel ? 'bg-brand text-white' : 'bg-[#eeece4] text-transparent',
@@ -324,14 +509,47 @@ export function MatchAside({
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-bold text-heading leading-[1.4] break-words">
-                      {c.title}
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1 text-[12.5px] font-bold text-heading leading-[1.4] break-words">
+                        {/* 인용 번호 — 본문 `[C1]` 이 이 카드라는 표시(2026-08-03 요청) */}
+                        {citeById.get(c.id)?.map((mk) => (
+                          <span
+                            key={mk}
+                            title="이 카드가 초안에서 인용된 번호"
+                            className="mr-[5px] align-middle text-[10px] font-extrabold text-brand bg-[#eef2e8] border border-[#d7e0cd] px-[5px] py-[1px] rounded-[5px]"
+                          >
+                            {mk}
+                          </span>
+                        ))}
+                        {c.title}
+                      </div>
+                      {/* 옛 추천 섹션에 있던 일치도 배지 — 목록을 합치면서 해당 카드 행으로 옮겼다.
+                          이 배지가 붙은 카드가 곧 "이 문항에 추천된 카드"다(2026-08-02). */}
+                      {rec && (
+                        <span className="flex-none text-[10px] font-bold text-[#5a7a5f] bg-[#eef2e8] border border-[#d7e0cd] px-[6px] py-[2px] rounded-[10px]">
+                          추천 {Math.round(rec.score * 100)}%
+                        </span>
+                      )}
                     </div>
+                    {/* 2026-08-03: 카드 기간 표시 제거(요청) — 이력서·자소서 두 화면 공용 패널이다.
                     {c.period && (
                       <div className="text-[10.5px] text-[#a8a599] mt-[3px]">{c.period}</div>
-                    )}
+                    )} */}
                   </div>
                 </div>
+
+                {/* 문항 키워드로 덮은 용어는 굵게 — 공고 요구만 덮은 카드와 구분된다. */}
+                {rec && rec.matched_terms.length > 0 && (
+                  <div className="mt-2 text-[10px] text-[#5a7a5f] leading-[1.4]">
+                    덮은 요구:{' '}
+                    {rec.matched_terms.map((t, i) => (
+                      <span key={t}>
+                        {i > 0 && ', '}
+                        {reco.terms.includes(t) ? <b>{t}</b> : t}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {result && (
                   <div className="mt-2 text-[10.5px] text-[#5a7a5f] leading-[1.45] line-clamp-2">
@@ -374,7 +592,8 @@ export function MatchAside({
               </div>
             )
             }),
-          ])
+          ]
+          })
         )}
       </div>
     </ChatAside>

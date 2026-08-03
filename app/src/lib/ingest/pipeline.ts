@@ -58,8 +58,12 @@ const readFile = (f: File): Promise<string> =>
     fr.readAsText(f, 'utf-8')
   })
 
-/** File 의 폴더 경로(webkitRelativePath)를 볼트 상대경로로 쓴다. */
-const pathOf = (f: File) =>
+/**
+ * File 의 폴더 경로(webkitRelativePath)를 볼트 상대경로로 쓴다.
+ * 여러 번 고른 파일을 합칠 때 중복 판정 키로도 쓰이므로 export 한다(같은 규칙이어야
+ * 같은 파일을 같은 것으로 본다).
+ */
+export const docPath = (f: File) =>
   ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name).normalize('NFC')
 
 export async function runIngest(
@@ -71,7 +75,7 @@ export async function runIngest(
   const parsed: ParsedDoc[] = []
   for (const f of mdFiles) {
     try {
-      parsed.push(parseDoc(pathOf(f), await readFile(f)))
+      parsed.push(parseDoc(docPath(f), await readFile(f)))
     } catch {
       // 읽지 못한 파일은 건너뛴다(암호화·바이너리 등). 나머지 임포트를 막지 않는다.
     }

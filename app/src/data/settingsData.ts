@@ -11,18 +11,24 @@ export interface Settings {
   rep: number
 }
 
-/** 상단 탭 라벨 (기본 '설정'). */
-// 실제로 동작하는 탭만 남긴다. 나머지(설정·프롬프트 관리·파라미터 이력·개인정보 & 보안)는
+/** 상단 탭 라벨. */
+// 실제로 동작하는 탭만 남긴다. 나머지(프롬프트 관리·파라미터 이력·개인정보 & 보안)는
 // 아직 목업이라 화면에서 감췄다 — 되살릴 때 아래 주석을 풀면 된다.
+//
+// 2026-08-03: '생성 파라미터'(구 '설정')를 다시 노출했다. 값은 rd_settings 에 저장되고 있었지만
+// **아무 데서도 읽지 않아** 슬라이더를 움직여도 결과가 그대로였다 — 이제 MatchView 가
+// EF5(top_k·threshold)·EF6(temperature)에 실제로 넘긴다.
 export const settingsTabLabels: string[] = [
-  // '설정',
+  '연동 서비스',
+  '생성 파라미터',
   // '프롬프트 관리',
   // '파라미터 이력',
-  '연동 서비스',
   // '개인정보 & 보안',
 ]
 
 /** 생성 파라미터 정의 (range 슬라이더 5행). key는 Settings 키. */
+// `applies` = 이 값을 실제로 쓰는 곳. 없으면 저장만 되고 어디에도 반영되지 않는다는 뜻이라
+// 화면에 내보내지 않는다(2026-08-03 정합성 점검).
 export const paramDefs: {
   key: keyof Settings
   label: string
@@ -32,6 +38,7 @@ export const paramDefs: {
   step: number
   ticks: string[]
   hint: string
+  applies?: string
 }[] = [
   {
     key: 'temp',
@@ -42,6 +49,7 @@ export const paramDefs: {
     step: 0.1,
     ticks: ['0', '0.5', '1'],
     hint: '낮을수록 사실 기반의 일관된 문장이 생성됩니다.',
+    applies: 'AI 초안 생성',
   },
   {
     key: 'topk',
@@ -52,16 +60,23 @@ export const paramDefs: {
     step: 1,
     ticks: ['1', '5', '10'],
     hint: '많을수록 다양한 근거를 참고하지만 노이즈가 증가할 수 있습니다.',
+    applies: '근거 카드 매칭',
   },
   {
     key: 'thr',
-    label: '유사도 임계값 (Threshold)',
-    sub: '관련 카드 선별 기준',
+    label: '매칭 임계값 (Threshold)',
+    sub: '근거 카드로 인정할 최소 커버리지',
+    // 2026-08-03: 범위를 0~1 → 0~0.5 로 좁혔다.
+    // 이 값은 EF5 의 **태그 교집합 비율**(카드가 덮은 요구용어 수 / 전체 요구용어 수)과 비교된다.
+    // 요구 8개 중 1개만 겹쳐도 0.125 라 0.5 만 넘겨도 사실상 아무 카드도 통과하지 못한다.
+    // 원본(임베딩 유사도 기준으로 잡혀 있던 값): min 0, max 1, ticks ['0.00','0.50','1.00']
     min: 0,
-    max: 1,
+    max: 0.5,
     step: 0.05,
-    ticks: ['0.00', '0.50', '1.00'],
-    hint: '높을수록 관련 있는 카드가 재외되어 정확도가 높아집니다.',
+    ticks: ['0.00', '0.25', '0.50'],
+    // 원문 오타 '재외' → '제외'. 문장 뜻도 반대로 읽혀서 같이 고쳤다(2026-08-03).
+    hint: '카드가 공고 요구의 몇 할을 덮어야 근거로 인정할지. 높이면 근거가 급격히 줄어듭니다.',
+    applies: '근거 카드 매칭',
   },
   {
     key: 'tok',
@@ -72,6 +87,7 @@ export const paramDefs: {
     step: 256,
     ticks: ['256', '1024', '2048'],
     hint: '길게 설정할수록 긴 문서를 생성할 수 있습니다.',
+    // applies 없음 — EF6 는 문항의 권장 분량(max_chars)에서 토큰 수를 계산한다.
   },
   {
     key: 'rep',
@@ -82,6 +98,7 @@ export const paramDefs: {
     step: 0.1,
     ticks: ['0.8', '1.0', '1.5'],
     hint: '높을수록 중복을 줄이고 자연스러운 문장을 만듭니다.',
+    // applies 없음 — LLM 호출에 반복 패널티를 넘기지 않는다.
   },
 ]
 
@@ -147,9 +164,10 @@ export const guideItems: {
   },
   {
     icon: 'target',
+    // 원본 '0.7 이상 권장' — 임베딩 유사도 기준이라 지금 척도(태그 교집합)에는 맞지 않는다.
     title: 'Threshold',
-    l1: '0.7 이상 권장',
-    l2: '낮을수록 덜 관련된 카드가 포함될 수 있어요.',
+    l1: '0.1 권장 (0.3 이상은 근거가 거의 안 남아요)',
+    l2: '요구 8개 중 1개만 겹쳐도 0.125 입니다.',
   },
 ]
 
@@ -164,7 +182,8 @@ export const helpLinks: { icon: IconName; label: string }[] = [
 export const defaultSettings: Settings = {
   temp: 0.3,
   topk: 4,
-  thr: 0.75,
+  // 원본 0.75 는 임베딩 유사도 기준값이었다 — EF5 는 태그 교집합 비율이라 척도가 다르다.
+  thr: 0.1,
   tok: 1024,
   rep: 1.1,
 }

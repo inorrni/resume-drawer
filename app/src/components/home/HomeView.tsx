@@ -1,13 +1,15 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Icon } from '@/lib/icons'
 import { Section } from '@/components/ui/Section'
 import { Calendar } from './calendar/Calendar'
 import { MemoBoard } from './MemoBoard'
-import { DeskIllustration } from './DeskIllustration'
+// 2026-08-03: 홈에서 일러스트·신규 공고 위젯을 뺐다(요청). 되살릴 수 있게 import 만 주석으로 남긴다.
+// import { DeskIllustration } from './DeskIllustration'
+// import { useHashParam } from '@/lib/useHashNav'
 import { useJobs } from '@/hooks/useJobs'
 import { useCards } from '@/hooks/useCards'
 import { useApplications, useDraftDocs } from '@/hooks/useApplications'
-import { useHashParam } from '@/lib/useHashNav'
+import type { DraftDoc } from '@/api/applications'
 import type { CalView } from '@/types'
 import type { AppStatus } from '@/types/domain'
 
@@ -38,7 +40,8 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
   const { data: cards } = useCards()
   const { data: apps } = useApplications()
   const { data: drafts } = useDraftDocs()
-  const [, setJobDetail] = useHashParam('job')
+  // 신규 공고 위젯과 함께 뺐다(공고 상세로 보내던 해시 파라미터).
+  // const [, setJobDetail] = useHashParam('job')
 
   const jobRows = useMemo(() => jobs ?? [], [jobs])
   const cardRows = useMemo(() => cards ?? [], [cards])
@@ -49,15 +52,44 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
     count: appRows.filter((a) => a.status === s.key).length,
   }))
 
-  // 신규 공고 = 최근 수집분. 마감이 지난 것은 뺀다(신규라고 보여줄 이유가 없다).
-  const freshJobs = useMemo(() => {
-    const alive = jobRows.filter(
-      (j) => !j.deadline || new Date(j.deadline).getTime() >= Date.now() - 86400000,
-    )
-    return [...alive]
-      .sort((a, b) => b.collected_at.localeCompare(a.collected_at))
-      .slice(0, 5)
-  }, [jobRows])
+  // 2026-08-03: 신규 공고 위젯 제거(요청). 공고는 '공고 탐색'에서 본다.
+  // const freshJobs = useMemo(() => {
+  //   const alive = jobRows.filter(
+  //     (j) => !j.deadline || new Date(j.deadline).getTime() >= Date.now() - 86400000,
+  //   )
+  //   return [...alive]
+  //     .sort((a, b) => b.collected_at.localeCompare(a.collected_at))
+  //     .slice(0, 5)
+  // }, [jobRows])
+
+  // 작성 중 자소서를 **공고(지원)별로 묶는다** — 문항만 나열하면 어느 공고 것인지 매번 읽어야 했다.
+  const draftGroups = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; items: DraftDoc[] }>()
+    for (const d of drafts ?? []) {
+      const key = d.application_id
+      const job = d.application?.job
+      const label = [job?.company, job?.title].filter(Boolean).join(' · ') || '(삭제된 공고)'
+      const g = map.get(key) ?? { key, label, items: [] }
+      g.items.push(d)
+      map.set(key, g)
+    }
+    // 문항은 번호순으로(목록 순서가 자소서 순서와 같아야 헷갈리지 않는다).
+    return [...map.values()].map((g) => ({
+      ...g,
+      items: [...g.items].sort((a, b) => (a.question_no ?? 0) - (b.question_no ?? 0)),
+    }))
+  }, [drafts])
+
+  // 한 번에 한 공고만 편다. `null` = 아직 안 건드림 → 첫 공고를 연다, `''` = 전부 접음.
+  const [openApp, setOpenApp] = useState<string | null>(null)
+  const openKey = openApp ?? draftGroups[0]?.key ?? ''
+
+  /** 문항을 고르면 매칭/자소서 화면의 **그 문항**으로 간다(지원·문항을 해시로 넘긴다). */
+  const goDraft = (d: DraftDoc) => {
+    window.location.hash = `#/match?app=${encodeURIComponent(
+      d.application_id,
+    )}&q=${encodeURIComponent(d.id)}`
+  }
 
   const approved = cardRows.filter((c) => c.status === 'approved').length
   const pending = cardRows.filter((c) => c.status === 'pending').length
@@ -82,11 +114,12 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
     return `conic-gradient(${stops.join(',')})`
   })()
 
-  const dday = (deadline: string | null) => {
-    if (!deadline) return '상시'
-    const d = Math.ceil((new Date(deadline).getTime() - Date.now()) / 86400000)
-    return d >= 0 ? `D-${d}` : '마감'
-  }
+  // 신규 공고 위젯에서만 쓰던 D-day 계산.
+  // const dday = (deadline: string | null) => {
+  //   if (!deadline) return '상시'
+  //   const d = Math.ceil((new Date(deadline).getTime() - Date.now()) / 86400000)
+  //   return d >= 0 ? `D-${d}` : '마감'
+  // }
 
   return (
     <div className="px-[30px] pt-[6px] pb-[34px]">
@@ -105,13 +138,15 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
             오늘도 나를 성장시키는 한 걸음, 서랍을 열어 시작해보세요.
           </p>
         </div>
+        {/* 2026-08-03: 책상 일러스트 제거(요청).
         <div className="w-[340px] h-[150px] flex-none">
           <DeskIllustration />
-        </div>
+        </div> */}
       </div>
 
-      {/* 지원 현황 — rd_applications 실집계 */}
-      <Section className="px-5 py-[18px] mb-5">
+      {/* 지원 현황 + 나의 데이터 분포 — 한 줄에 나란히(2026-08-03 요청) */}
+      <div className="grid grid-cols-[1.4fr_1fr] gap-5 items-stretch mb-5">
+      <Section className="px-5 py-[18px]">
         <div className="flex items-baseline gap-[9px] mb-[14px]">
           <h2 className="m-0 text-[17px] font-bold text-heading">지원 현황</h2>
           <span className="text-xs text-[#8a877d]">총 {appRows.length}건</span>
@@ -143,6 +178,42 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
         )}
       </Section>
 
+        {/* 데이터 분포 — 실제 보유량. 우측 열에 있던 것을 지원 현황 옆으로 옮겼다(2026-08-03 요청).
+            비율(%)은 뺐다 — 보유 항목 수를 그대로 보는 편이 읽기 쉽다. */}
+        <Section className="p-5">
+          <h2 className="m-0 mb-[18px] text-[17px] font-bold text-heading">나의 데이터 분포</h2>
+          <div className="flex items-center gap-[22px]">
+            <div
+              className="w-[118px] h-[118px] flex-none rounded-full grid place-items-center"
+              style={{ background: donutBg }}
+            >
+              <div className="w-[74px] h-[74px] rounded-full bg-white grid place-items-center text-center">
+                <div>
+                  <div className="text-[11px] text-faint">총 {distTotal}</div>
+                  <div className="text-xs font-bold text-[#3a3830]">항목</div>
+                </div>
+              </div>
+            </div>
+            <div className="flex-1 flex flex-col gap-[9px]">
+              {dist.map((l) => (
+                <div key={l.label} className="flex items-center gap-2">
+                  <span
+                    className="w-[11px] h-[11px] rounded-[3px] flex-none"
+                    style={{ background: l.color }}
+                  />
+                  <span className="flex-1 text-[12.5px] text-[#4a483f]">{l.label}</span>
+                  {/* 원본(퍼센트 표기):
+                  <span className="text-[12.5px] font-bold text-ink">
+                    {distTotal ? Math.round((l.n / distTotal) * 100) : 0}%
+                  </span> */}
+                  <span className="text-[12.5px] font-bold text-ink">{l.n}개</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Section>
+      </div>
+
       {/* content grid */}
       <div className="grid grid-cols-[1.4fr_1fr] gap-5 items-start">
         {/* LEFT */}
@@ -151,10 +222,10 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
             <Calendar cal={cal} onCal={onCal} />
           </Section>
 
+          {/* 2026-08-03: 메모보드는 우측 '작성 중 자소서' 아래로 옮겼고, '기록 가져오기' 안내는 뺐다(요청).
           <div className="grid grid-cols-2 gap-5">
             <MemoBoard />
 
-            {/* 파일 임포트 안내 — 실제 임포트는 경험카드 화면에서 한다 */}
             <Section className="p-5 flex flex-col justify-center">
               <h2 className="m-0 mb-3 text-[17px] font-bold text-heading">기록 가져오기</h2>
               <p className="m-0 text-[12.5px] text-[#7c7a70] leading-[1.7]">
@@ -168,91 +239,95 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
                 경험카드 화면으로
               </a>
             </Section>
-          </div>
+          </div> */}
         </div>
 
         {/* RIGHT */}
         <div className="flex flex-col gap-5 min-w-0">
-          {/* 신규 공고 — 추천(매칭 점수)이 아니라 최근 수집분이다 */}
+          {/* 2026-08-03: 신규 공고 위젯 제거(요청) — 공고는 '공고 탐색'에서 본다.
           <Section className="p-5">
             <div className="flex items-baseline gap-[9px] mb-4">
               <h2 className="m-0 text-[17px] font-bold text-heading">신규 공고</h2>
               <span className="text-xs text-[#8a877d]">최근 수집 {freshJobs.length}건</span>
             </div>
-            {freshJobs.length === 0 ? (
-              <p className="m-0 text-[12.5px] text-[#8a877d] leading-[1.7]">
-                새로 수집된 공고가 없습니다. <b>공고 탐색</b>에서 “지금 수집”을 눌러 주세요.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-[6px]">
-                {freshJobs.map((j) => (
-                  <div
-                    key={j.id}
-                    onClick={() => setJobDetail(j.id)}
-                    className="flex items-center gap-[13px] px-[10px] py-3 rounded-[11px] cursor-pointer hover:bg-[#f7f6f0]"
-                  >
-                    <div className="w-10 h-10 flex-none rounded-[10px] grid place-items-center bg-[#eef1e9] text-brand text-base font-extrabold">
-                      {(j.company ?? j.title ?? '?').charAt(0)}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-bold text-heading line-clamp-2 leading-[1.4]">
-                        {j.title}
-                      </div>
-                      <div className="text-xs text-[#7c7a70] mt-[3px] truncate">
-                        {j.company ?? '기관미상'}
-                        {j.location_text ? ` · ${j.location_text}` : ''}
-                      </div>
-                    </div>
-                    <div className="text-[13px] font-bold text-[#4a483f] whitespace-nowrap">
-                      {dday(j.deadline)}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Section>
+            ... (freshJobs 목록 + dday) ...
+          </Section> */}
 
-          {/* 작성 중 문서 = 자소서 문항 */}
+          {/* 작성 중 문서 = 자소서 문항. 공고(지원)별로 접었다 펴고, 문항을 누르면
+              매칭/자소서 화면의 그 문항으로 이동한다(2026-08-03 요청). */}
           <Section className="p-5">
             <div className="flex items-baseline gap-[9px] mb-4">
               <h2 className="m-0 text-[17px] font-bold text-heading">작성 중 자소서</h2>
-              <span className="text-xs text-[#8a877d]">문항 {drafts?.length ?? 0}개</span>
+              <span className="text-xs text-[#8a877d]">
+                공고 {draftGroups.length}개 · 문항 {drafts?.length ?? 0}개
+              </span>
             </div>
-            {!drafts?.length ? (
+            {!draftGroups.length ? (
               <p className="m-0 text-[12.5px] text-[#8a877d] leading-[1.7]">
                 작성 중인 자소서가 없습니다. <b>매칭/자소서</b>에서 문항을 추가해 보세요.
               </p>
             ) : (
-              <div className="flex flex-col gap-[15px]">
-                {drafts.slice(0, 5).map((d) => {
-                  const len = (d.content_md ?? '').trim().length
-                  const max = d.max_chars ?? 800
-                  const pct = Math.min(100, Math.round((len / max) * 100))
-                  const job = d.application?.job
+              <div className="flex flex-col gap-[6px]">
+                {draftGroups.map((g) => {
+                  const open = openKey === g.key
+                  const done = g.items.filter(
+                    (d) => (d.content_md ?? '').trim().length > 0,
+                  ).length
                   return (
-                    <div key={d.id} className="flex items-center gap-[11px]">
-                      <span className="text-[#8a877d] flex-none">
-                        <Icon name="fileSm" />
-                      </span>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-[12.5px] text-[#3a3830] truncate">
-                          {d.question_no}. {d.question_text}
+                    <div
+                      key={g.key}
+                      className="border border-card rounded-[11px] overflow-hidden"
+                    >
+                      <div
+                        onClick={() => setOpenApp(open ? '' : g.key)}
+                        className="flex items-center gap-[9px] px-3 py-[11px] cursor-pointer bg-[#faf9f4] hover:bg-[#f3f1ea]"
+                      >
+                        <span className="text-[#8a877d] flex-none flex">
+                          <Icon name={open ? 'chevDown' : 'chevR'} />
+                        </span>
+                        <span className="flex-1 min-w-0 text-[12.5px] font-bold text-heading truncate">
+                          {g.label}
+                        </span>
+                        <span className="text-[11px] text-[#8a877d] flex-none">
+                          {done}/{g.items.length}
+                        </span>
+                      </div>
+
+                      {open && (
+                        <div className="flex flex-col gap-[13px] px-3 py-[13px]">
+                          {g.items.map((d) => {
+                            const len = (d.content_md ?? '').trim().length
+                            const max = d.max_chars ?? 800
+                            const pct = Math.min(100, Math.round((len / max) * 100))
+                            return (
+                              <div
+                                key={d.id}
+                                onClick={() => goDraft(d)}
+                                title="이 문항으로 이동"
+                                className="flex items-center gap-[11px] cursor-pointer rounded-[8px] hover:bg-[#f7f6f0]"
+                              >
+                                <span className="text-[#8a877d] flex-none">
+                                  <Icon name="fileSm" />
+                                </span>
+                                <div className="flex-1 min-w-0">
+                                  <div className="text-[12.5px] text-[#3a3830] truncate">
+                                    {d.question_no}. {d.question_text}
+                                  </div>
+                                </div>
+                                <div className="w-[70px] h-[6px] rounded-[4px] bg-[#eeece4] overflow-hidden flex-none">
+                                  <div
+                                    className="h-full rounded-[4px] bg-brand"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                                <span className="w-[34px] text-right text-xs font-bold text-[#4a483f] flex-none">
+                                  {pct}%
+                                </span>
+                              </div>
+                            )
+                          })}
                         </div>
-                        {job && (
-                          <div className="text-[10.5px] text-[#a8a599] truncate mt-[2px]">
-                            {job.company ?? ''} {job.title ?? ''}
-                          </div>
-                        )}
-                      </div>
-                      <div className="w-[70px] h-[6px] rounded-[4px] bg-[#eeece4] overflow-hidden flex-none">
-                        <div
-                          className="h-full rounded-[4px] bg-brand"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                      <span className="w-[34px] text-right text-xs font-bold text-[#4a483f] flex-none">
-                        {pct}%
-                      </span>
+                      )}
                     </div>
                   )
                 })}
@@ -260,42 +335,10 @@ export function HomeView({ cal, onCal }: HomeViewProps) {
             )}
           </Section>
 
-          {/* 데이터 분포 — 실제 보유량 */}
-          <Section className="p-5">
-            <h2 className="m-0 mb-[18px] text-[17px] font-bold text-heading">
-              나의 데이터 분포
-            </h2>
-            <div className="flex items-center gap-[22px]">
-              <div
-                className="w-[118px] h-[118px] flex-none rounded-full grid place-items-center"
-                style={{ background: donutBg }}
-              >
-                <div className="w-[74px] h-[74px] rounded-full bg-white grid place-items-center text-center">
-                  <div>
-                    <div className="text-[11px] text-faint">총 {distTotal}</div>
-                    <div className="text-xs font-bold text-[#3a3830]">항목</div>
-                  </div>
-                </div>
-              </div>
-              <div className="flex-1 flex flex-col gap-[9px]">
-                {dist.map((l) => (
-                  <div key={l.label} className="flex items-center gap-2">
-                    <span
-                      className="w-[11px] h-[11px] rounded-[3px] flex-none"
-                      style={{ background: l.color }}
-                    />
-                    <span className="flex-1 text-[12.5px] text-[#4a483f]">{l.label}</span>
-                    <span className="text-[12.5px] font-bold text-ink">
-                      {distTotal ? Math.round((l.n / distTotal) * 100) : 0}%
-                    </span>
-                    <span className="text-[11px] text-[#a8a599] w-[34px] text-right">
-                      ({l.n})
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </Section>
+          {/* 메모보드 — 좌측 하단에서 여기(작성 중 자소서 아래)로 옮겼다(2026-08-03 요청). */}
+          <MemoBoard />
+
+          {/* '나의 데이터 분포'는 위쪽 지원 현황 옆으로 옮겼다(2026-08-03 요청). */}
         </div>
       </div>
     </div>

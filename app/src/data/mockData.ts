@@ -6,12 +6,15 @@ import type { CalEvent, CalView, NavKey } from '@/types'
 /** 사이드바 서랍 네비 정의 (원본 navDef). */
 export const navDef: { key: NavKey; label: string; icon: IconName }[] = [
   { key: 'home', label: '마이 서랍', icon: 'home' },
-  { key: 'cards', label: 'AI 경험카드 관리', icon: 'layers' },
+  // 2026-08-03: 'AI 경험카드 관리' → '경험카드 관리'(요청).
+  { key: 'cards', label: '경험카드 관리', icon: 'layers' },
   { key: 'jobs', label: '공고 탐색', icon: 'check' },
   { key: 'resume', label: '나 프로파일 | 이력서', icon: 'file' },
   { key: 'trait', label: '성향 분석 | 내 프로파일', icon: 'fileChart' },
   { key: 'match', label: '매칭/자소서 | 자소서', icon: 'fileEdit' },
-  { key: 'settings', label: 'AI 설정', icon: 'gear' },
+  // 2026-08-03: 메뉴명 'AI 설정' → '설정'(요청). 이 화면은 AI 파라미터만이 아니라
+  // 공고 수집 연동 조건도 다룬다 — 'AI 설정'이라는 이름이 실제 내용보다 좁았다.
+  { key: 'settings', label: '설정', icon: 'gear' },
 ]
 
 /** 캘린더 서브뷰 세그먼트 (원본 calDef). */
@@ -33,23 +36,37 @@ export const weekDayLabels: { day: string; dow: string }[] = [
   { day: '14', dow: '일' },
 ]
 
-/** 캘린더 이벤트 (원본 evData). */
-export const evData: CalEvent[] = [
-  { title: '삼성SDS 1차 면접', time: '10:00 - 11:30', day: 1, s: 10, e: 11.5, cl: 'green' },
-  { title: '스터디', time: '17:00 - 18:30', day: 0, s: 17, e: 18.5, cl: 'blue' },
-  { title: '이력서 수정', time: '12:00 - 13:00', day: 2, s: 12, e: 13, cl: 'beige' },
-  { title: '현대자동차 코딩 테스트', time: '14:00 - 16:00', day: 3, s: 14, e: 16, cl: 'dgreen' },
-  { title: '자소서 작성', time: '15:00 - 17:00', day: 4, s: 15, e: 17, cl: 'beige' },
-  { title: '네이버 서류 발표', time: '11:00', day: 5, s: 11, e: 11.75, cl: 'yellow', bell: true },
-]
+/** 캘린더 이벤트 (원본 evData).
+ *  이미 rd_events 실쿼리로 대체돼 아무 데서도 쓰지 않는다. 2026-08-03 에 CalEvent 가
+ *  날짜 기반(id·date·allDay)으로 바뀌면서 타입이 맞지 않아 주석 처리했다. */
+// export const evData: CalEvent[] = [
+//   { title: '삼성SDS 1차 면접', time: '10:00 - 11:30', day: 1, s: 10, e: 11.5, cl: 'green' },
+//   { title: '스터디', time: '17:00 - 18:30', day: 0, s: 17, e: 18.5, cl: 'blue' },
+//   { title: '이력서 수정', time: '12:00 - 13:00', day: 2, s: 12, e: 13, cl: 'beige' },
+//   { title: '현대자동차 코딩 테스트', time: '14:00 - 16:00', day: 3, s: 14, e: 16, cl: 'dgreen' },
+//   { title: '자소서 작성', time: '15:00 - 17:00', day: 4, s: 15, e: 17, cl: 'beige' },
+//   { title: '네이버 서류 발표', time: '11:00', day: 5, s: 11, e: 11.75, cl: 'yellow', bell: true },
+// ]
 
 /** 캘린더 하단 범례. */
-export const calLegend: { label: string; color: string }[] = [
-  { label: '공고', color: '#6f8f66' },
-  { label: '지원', color: '#8b9bd4' },
-  { label: '면접', color: '#cdae7d' },
-  { label: '개인 일정', color: '#e2c94e' },
-]
+// 원본 범례 — 실제로 고를 수 있는 색(5종)과 라벨·색이 둘 다 어긋나 있었다.
+// (예: '면접'을 베이지색으로 적어 뒀지만 폼에서 면접을 베이지로 넣을 이유가 없다.)
+// 2026-08-03: 색 하나에 의미 하나를 붙이고, **폼의 색 선택지와 범례가 같은 표**를 쓰게 바꿨다.
+// export const calLegend: { label: string; color: string }[] = [
+//   { label: '공고', color: '#6f8f66' },
+//   { label: '지원', color: '#8b9bd4' },
+//   { label: '면접', color: '#cdae7d' },
+//   { label: '개인 일정', color: '#e2c94e' },
+// ]
+
+/** 일정 색 → 의미. 일정 추가 폼의 선택지와 캘린더 범례가 이 표 하나를 본다. */
+export const EVENT_LABELS: Record<CalEvent['cl'], string> = {
+  green: '면접',
+  dgreen: '서류·지원',
+  beige: '설명회·상담',
+  blue: '개인 일정',
+  yellow: '마감·알림',
+}
 
 /** 지원 현황 요약 (원래 공고 탐색 좌측 탭이던 진행 단계). rd_applications
  *  배선 전이라 목업 수치 — 홈의 다른 요약 카드(추천 공고·데이터 분포)와 같은 성격. */

@@ -6,13 +6,21 @@ import type { IconName } from '@/lib/icons'
 // 실배선으로 대체되어 삭제했다 — 문항은 `rd_application_artifacts`, 매칭 점수·키워드·근거 카드는
 // EF5 `match-cards`(RPC `rd_match_cards`)에서 온다. 남은 것은 탭 라벨·상태 색상·챗 문구다.
 
-/** 상단 밑줄 탭 라벨 (원본 matchTabs). */
-export const matchTabLabels = [
-  '문항 목록',
-  '매칭 리포트',
-  '자소서 초안',
-  '최종 문서',
-] as const
+/**
+ * 상단 밑줄 탭 라벨 (원본 matchTabs).
+ *
+ * 2026-08-02: **`매칭 리포트`·`자소서 초안` 두 탭을 뺐다.** 둘 다 클릭하면 "준비 중입니다"만
+ * 나왔는데, 정작 그 내용은 **이미 `문항 목록` 탭 안에 3열로 다 들어 있다** —
+ * 2열이 자소서 초안 에디터이고 3열이 AI 매칭 리포트다. 탭을 눌러 빈 화면을 보게 만들 이유가 없다.
+ * 남긴 `최종 문서` 는 진짜로 없는 화면이다(문항별로 저장한 글을 한 번에 모아 보는 자리).
+ *
+ * 라벨도 역할이 드러나게 바꿨다 — `문항 목록`→`문항별 작성`, `최종 문서`→`전체 보기`.
+ * 두 탭이 **"하나씩 쓴다 / 모아서 본다"** 로 읽혀야 왜 나뉘어 있는지가 설명 없이 전달된다.
+ *
+ * 원본 — 되살릴 때 아래로 되돌린다.
+ * export const matchTabLabels = ['문항 목록', '매칭 리포트', '자소서 초안', '최종 문서'] as const
+ */
+export const matchTabLabels = ['문항별 작성', '전체 보기'] as const
 
 export type MatchTab = (typeof matchTabLabels)[number]
 

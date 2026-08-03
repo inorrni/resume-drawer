@@ -4,17 +4,34 @@ import type { IconName } from '@/lib/icons'
 // 스타일 문자열은 컴포넌트에서 계산하고 여기선 원시값만 보관.
 
 /** 상단 파이프라인 단계 (원본 pipeDef). */
+// 2026-08-03: 실제 파이프라인(P0~P8)에 맞춰 다시 짰다.
+//
+// 원본은 목업 문구 그대로였고 한 칸이 **사실과 반대**였다 — 'RAG 정형화: LLM이 경험 추출'.
+// 실제로는 RAG 검색(P6)이 브라우저에서 LLM 없이 끝나고(retrieve.ts), Solar 는 골라 낸 발췌를
+// STAR 네 칸으로 **재배열**만 한다. 또 P1 파싱·P3 신호·P4 클러스터·P5 적재 네 단계가 통째로
+// 빠져 있었는데, 하필 "원문을 보내지 않는다"의 근거가 그 단계들이다.
+// 칸 수(5)는 그대로 두고 아래처럼 묶었다:
+//   ① P0+P1  ② P2  ③ P3+P4  ④ P5+P6+P7  ⑤ P8
+//
+// 원본:
+//   { title: '자료 임포트', sub: 'md 파일/폴더 드래그', icon: 'upload', active: false },
+//   { title: '익명화 마스킹', sub: '개인정보 보호 처리', icon: 'shield', active: false },
+//   { title: 'RAG 정형화', sub: 'LLM이 경험 추출', icon: 'rag', active: false },
+//   { title: 'STAR 카드 생성', sub: '상황·임무·행동·결과', icon: 'cardGen', active: false },
+//   { title: '검토 & 승인', sub: '수정·삭제·보관', icon: 'stamp', active: true },
+// (`active` 는 아무 데서도 읽지 않는다 — 현재 위치는 CardsView 가 실제 상태로 계산한다.)
 export const pipelineSteps: {
   title: string
   sub: string
   icon: IconName
-  active: boolean
+  /** 이 단계가 도는 곳. "무엇이 밖으로 나가는가"가 이 화면의 핵심이라 함께 보여 준다. */
+  where: string
 }[] = [
-  { title: '자료 임포트', sub: 'md 파일/폴더 드래그', icon: 'upload', active: false },
-  { title: '익명화 마스킹', sub: '개인정보 보호 처리', icon: 'shield', active: false },
-  { title: 'RAG 정형화', sub: 'LLM이 경험 추출', icon: 'rag', active: false },
-  { title: 'STAR 카드 생성', sub: '상황·임무·행동·결과', icon: 'cardGen', active: false },
-  { title: '검토 & 승인', sub: '수정·삭제·보관', icon: 'stamp', active: true },
+  { title: '임포트 · 파싱', sub: '폴더 드롭 → 본문·메타', icon: 'upload', where: '브라우저' },
+  { title: '익명화 마스킹', sub: '이름·조직·연락처 치환', icon: 'shield', where: '브라우저' },
+  { title: '신호 · 클러스터', sub: '에러·수치 신호 → TF-IDF', icon: 'rag', where: '브라우저' },
+  { title: '발췌 검색 · STAR', sub: '요약 적재 → 발췌로 1콜', icon: 'cardGen', where: '검색 로컬 · 생성 1콜' },
+  { title: '검토 & 승인', sub: '승인한 카드만 다음으로', icon: 'stamp', where: '내 결정' },
 ]
 
 /** 최근 임포트 내역 (원본 importHistory). */

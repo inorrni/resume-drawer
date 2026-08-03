@@ -22,12 +22,14 @@ import { extractFromCluster, type CardCandidate } from '@/api/extract'
 import type { Card } from '@/types/domain'
 import {
   MASK_LABELS,
+  docPath,
   restoreView,
   runIngest,
   toExperienceRows,
   toFragmentRows,
   type IngestResult,
 } from '@/lib/ingest/pipeline'
+import { filesFromDrop } from '@/lib/ingest/drop'
 import { retrieveForCluster } from '@/lib/ingest/retrieve'
 import { maskOrgLabel } from '@/lib/orgMask'
 import type { Cluster } from '@/lib/ingest/cluster'
@@ -111,6 +113,38 @@ const EMPTY_FORM = {
   tags: '',
 }
 
+/**
+ * 임포트 분해 트리의 한 줄.
+ * 글리프는 줄마다 폭이 흔들리면 선이 끊겨 보이므로 등폭 + `whitespace-pre` 로 둔다.
+ */
+function TreeRow({
+  pipe,
+  label,
+  count,
+  unit,
+  note,
+  strong,
+}: {
+  pipe: string
+  label: string
+  count: number
+  unit: string
+  note?: string
+  strong?: boolean
+}) {
+  return (
+    <div className="flex items-baseline gap-[7px] leading-[1.85]">
+      <span className="font-mono text-[#c4c1b5] whitespace-pre flex-none">{pipe}</span>
+      <span className={cn('flex-none', strong && 'font-bold text-heading')}>{label}</span>
+      <span className="flex-none">
+        <b>{count}</b>
+        {unit}
+      </span>
+      {note && <span className="text-[11.5px] text-faint min-w-0">{note}</span>}
+    </div>
+  )
+}
+
 /** 섹션 헤더의 프로젝트·스킬 드롭다운. 값이 하나뿐이면 굳이 보여주지 않는다. */
 function FilterSelect({
   label,
@@ -187,7 +221,7 @@ function CardTile({
   )
 }
 
-/** AI 경험카드 관리 (cards) 중앙 뷰. 캐러셀·상세는 rd_cards 실쿼리 배선. */
+/** 경험카드 관리 (cards) 중앙 뷰. 캐러셀·상세는 rd_cards 실쿼리 배선. */
 export function CardsView() {
   const { data: cards, isLoading } = useCards()
   const createCard = useCreateCard()
@@ -218,10 +252,20 @@ export function CardsView() {
   const [extractBusy, setExtractBusy] = useState(false)
   const [extractErr, setExtractErr] = useState<string | null>(null)
 
-  // 파일/폴더 임포트 → 로컬 파이프라인(파싱·마스킹·클러스터링) → 클러스터별 추출
-  // input 이 둘인 이유: `webkitdirectory` 가 붙은 input 은 파일 낱개를 고를 수 없다.
+  /*
+   * 업로드 **아이콘은 하나**(요청)지만 input 은 둘이어야 한다 — `webkitdirectory` 가 붙은
+   * input 은 대화상자가 디렉터리 선택기로 바뀌어 **파일 낱개를 고를 수 없다**(반대도 마찬가지).
+   * 2026-08-01 1차 수정에서 파일 input 을 아예 없앴다가 "개별 파일 선택이 안 된다" 보고를
+   * 받았다 → 아이콘 하나를 누르면 파일/폴더를 고르는 작은 메뉴를 연다.
+   */
   const fileRef = useRef<HTMLInputElement>(null)
   const dirRef = useRef<HTMLInputElement>(null)
+  const [pickOpen, setPickOpen] = useState(false)
+  /** 임포트 분해 트리 — "파일 올리자마자" 보이는 게 목적이라 기본 펼침(2026-08-01 요청). */
+  const [treeOpen, setTreeOpen] = useState(true)
+  /** 지금까지 담은 파일 — 폴더를 여러 번 골라 **합칠** 수 있어야 하므로 누적한다. */
+  const [picked, setPicked] = useState<File[]>([])
+  const [dragOver, setDragOver] = useState(false)
   const [ingest, setIngest] = useState<IngestResult | null>(null)
   const [ingestBusy, setIngestBusy] = useState<string | null>(null)
   const [sentStat, setSentStat] = useState<{ sent: number; total: number } | null>(null)
@@ -258,36 +302,70 @@ export function CardsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user])
 
-  /**
-   * 파일/폴더 선택 → 로컬 가공 → 경험·부품 요약만 저장(본문·경로는 저장하지 않음)
-   * → **카드가 없는 경험은 곧바로 STAR 추출**해 검토 대기로 만든다.
-   *
-   * 예전에는 `미추출` 타일을 두고 사용자가 하나씩 눌러 추출했다. 라벨만으로는 내용을
-   * 알 수 없어 고르는 것 자체가 불가능했다 → 자동으로 돌린다. 다만 클러스터 1개 = Solar
-   * 1콜이므로 **이미 카드가 있는 경험은 건너뛴다**(재임포트 때 같은 비용을 또 쓰지 않도록).
+  /*
+   * 2026-08-01: 임포트는 **1단계(업로드·로컬 가공)까지만** 한다. 예전에는 선택 직후
+   * 카드 없는 경험을 전부 자동 추출했는데, 그러면 첫 폴더를 고른 순간 경험 1개당 AI
+   * 1콜(수 분)이 시작돼 **두 번째 폴더를 더 담을 수가 없다**. STAR 생성은 아래
+   * `STAR 카드 만들기` 버튼(runClusterExtract)으로 사용자가 시작한다.
+   *   const done = new Set((cards ?? []).map((c) => c.cluster_key).filter(Boolean) as string[])
+   *   await runClusterExtract(res.clusters.filter((c) => !done.has(c.key)), res)
    */
-  const onPickFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !user) return
+
+  /**
+   * 담긴 파일 누적 원본. `picked` state 의 클로저는 연속 드롭에서 낡을 수 있어
+   * 합치기 기준은 ref 로 둔다(화면 표시는 state).
+   */
+  const pickedRef = useRef<File[]>([])
+
+  /**
+   * 고른/드롭한 파일을 기존 선택에 **합쳐** 다시 로컬 가공한다.
+   *
+   * 폴더 여러 개를 담는 두 경로: ① 폴더 선택을 여러 번(대화상자는 폴더 1개만 받는다)
+   * ② 폴더 여러 개를 한 번에 드롭. 어느 쪽이든 같은 경로의 파일은 새 것으로 덮는다.
+   * 클러스터링은 전체 코퍼스를 보고 하므로 **매번 합집합으로 다시 돌려야** 한다.
+   */
+  const addFiles = async (incoming: File[]) => {
+    if (!user || incoming.length === 0 || ingestBusy || extractBusy) return
+    const docs = incoming.filter((f) => /\.(md|txt)$/i.test(f.name))
+    if (docs.length === 0) {
+      setExtractErr('md·txt 파일이 없어요. 볼트 폴더나 md/txt 파일을 넣어 주세요.')
+      return
+    }
     setExtractErr(null)
     setSentStat(null)
     try {
+      const merged = new Map(pickedRef.current.map((f) => [docPath(f), f]))
+      for (const f of docs) merged.set(docPath(f), f)
+      const files = [...merged.values()]
+      pickedRef.current = files
+      setPicked(files)
+
       setIngestBusy('로컬에서 읽고 마스킹하는 중...')
-      const res = await runIngest(Array.from(files))
+      const res = await runIngest(files)
       setIngest(res)
 
       // 저장하는 것은 경험·부품 요약뿐이다. 문서 본문·경로·원본 제목은 DB로 가지 않는다.
       setIngestBusy('경험·부품 목록을 저장하는 중...')
       await saveExperiences(toExperienceRows(res, user.id))
       await saveFragments(toFragmentRows(res, user.id))
-      setIngestBusy(null)
-
-      const done = new Set((cards ?? []).map((c) => c.cluster_key).filter(Boolean) as string[])
-      await runClusterExtract(res.clusters.filter((c) => !done.has(c.key)), res)
     } catch (e) {
       setExtractErr(friendlyError(e))
     } finally {
       setIngestBusy(null)
     }
+  }
+
+  /**
+   * 담은 파일을 비운다 — 잘못된 폴더를 담았을 때 새로고침 없이 처음부터 하려면 필요하다.
+   * 가공 결과(`ingest`)까지 같이 지운다. 파일 없이 결과만 남기면 화면의 문서 수와
+   * 실제 담긴 본문이 어긋나 추출이 조용히 실패한다. 이미 저장된 카드는 그대로 남는다.
+   */
+  const clearPicked = () => {
+    pickedRef.current = []
+    setPicked([])
+    setIngest(null)
+    setSentStat(null)
+    setExtractErr(null)
   }
 
   /**
@@ -444,6 +522,27 @@ export function CardsView() {
   /** 아직 STAR 가 없는 경험(추출 실패·중단분). 폴더를 다시 골라 재시도할 수 있다. */
   const missing = (ingest?.clusters ?? []).filter((cl) => !cardByCluster.has(cl.key))
 
+  /*
+   * 임포트 분해(트리) 값.
+   *
+   * `stats.files` 를 쓰지 않는다 — 임포트 직후에는 `records.length`(전체 문서)지만
+   * 복원 상태에서는 **경험의 doc_count 합**이라(`pipeline.ts` 참조) 같은 라벨이 다른 것을
+   * 센다. 실측 사례: 265건을 넣었는데 새로고침 뒤 `문서 145`(경험 몫만)로 보였다.
+   * 문서는 경험 아니면 부품 **한쪽에만** 들어가므로(`cluster.ts` 채택/보류 분기)
+   * 둘을 더한 값이 두 상태에서 모두 전체 문서 수가 된다.
+   */
+  const clusteredDocs = (ingest?.clusters ?? []).reduce((s, c) => s + c.members.length, 0)
+  const salvagedDocs = (ingest?.salvage ?? []).reduce((s, g) => s + g.files.length, 0)
+  const totalDocs = clusteredDocs + salvagedDocs
+  const troubleshootCount = (ingest?.clusters ?? []).filter((c) => c.kind === 'troubleshoot').length
+
+  /** 담긴 파일의 최상위 폴더 — 폴더를 몇 개 합쳤는지 사용자가 확인할 수 있어야 한다. */
+  const pickedPaths = picked.map(docPath)
+  const pickedFolders = [
+    ...new Set(pickedPaths.filter((p) => p.includes('/')).map((p) => p.split('/')[0])),
+  ]
+  const pickedLoose = pickedPaths.filter((p) => !p.includes('/')).length
+
   /** 상단 파이프라인 5단계 중 현재 위치. */
   const activeStep = pendingCount > 0 ? 4 : ingest ? 2 : 0
 
@@ -531,7 +630,7 @@ export function CardsView() {
         <div>
           <div className="flex items-center gap-[9px]">
             <h1 className="m-0 text-[32px] font-extrabold tracking-[-1px] text-heading">
-              AI 경험카드 관리
+              경험카드 관리
             </h1>
             <span className="text-[#b3b0a5]">
               <Icon name="info" />
@@ -577,11 +676,15 @@ export function CardsView() {
                     <Icon name={p.icon} />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[13.5px] font-bold text-heading whitespace-nowrap">
+                    <div className="text-[13px] font-bold text-heading whitespace-nowrap">
                       {p.title}
                     </div>
-                    <div className="text-[11px] text-[#8a877d] whitespace-nowrap mt-[2px]">
+                    <div className="text-[10.5px] text-[#8a877d] whitespace-nowrap mt-[2px]">
                       {p.sub}
+                    </div>
+                    {/* 어디서 도는 단계인지 — 이 화면의 핵심 주장이 "원문은 안 나간다"이다. */}
+                    <div className="text-[9.5px] font-semibold text-[#7c9b7f] whitespace-nowrap mt-[3px]">
+                      {p.where}
                     </div>
                   </div>
                 </div>
@@ -593,37 +696,87 @@ export function CardsView() {
               </div>
             ))}
           </div>
+          {/* 2026-08-03: 단계 번호가 위 카드와 어긋나 있었다(카드 5번은 '검토 & 승인'인데
+              "5단계에서 Solar 에 보낸다"고 적혀 있었다). 새 5칸 기준으로 다시 썼다.
+              원본:
+              1~4단계는 <b>내 브라우저에서만</b> 처리됩니다(네트워크 호출 0회). 5단계에서 Solar에
+              보내는 것은 검색으로 고른 <b>발췌 일부</b>뿐이고, DB에는 경험·부품 요약과 STAR 카드만
+              남습니다 — 볼트 원문과 파일 경로는 저장되지 않습니다. */}
           <p className="mt-4 mb-0 text-[12.5px] text-[#6a675e] leading-[1.7]">
-            1~4단계는 <b>내 브라우저에서만</b> 처리됩니다(네트워크 호출 0회). 5단계에서 Solar에
-            보내는 것은 검색으로 고른 <b>발췌 일부</b>뿐이고, DB에는 경험·부품 요약과 STAR 카드만
-            남습니다 — 볼트 원문과 파일 경로는 저장되지 않습니다.
+            1~3단계와 <b>4단계의 발췌 검색까지</b> 내 브라우저에서 끝납니다 — 여기까지 LLM 호출은
+            0회입니다. Solar 를 부르는 것은 4단계의 마지막 <b>1콜</b>뿐이고, 그때 나가는 것은 검색으로
+            고른 <b>발췌 일부</b>입니다. Solar 가 하는 일은 추론이 아니라 그 발췌를 상황·임무·행동·결과
+            네 칸으로 <b>재배열</b>하는 것입니다. DB에는 경험·부품 요약과 STAR 카드만 남고, 볼트 원문과
+            파일 경로는 저장되지 않습니다(경로는 복원 불가능한 해시 16자로만).
           </p>
         </Section>
       )}
 
-      {/* 자료 임포트 — 파이프라인이 있던 자리에 한 줄로. 설명은 ?, 결과는 오른쪽에 */}
-      <Section className="p-4 mb-5">
+      {/*
+        자료 임포트 — 업로드 컨트롤은 **아이콘 하나**. 섹션 전체가 드롭존이다.
+        2026-08-01: `파일 선택`·`폴더 선택` 두 버튼이던 것을 하나로 합쳤다(요청).
+        낱개 파일도 여기에 끌어다 놓으면 된다 — 원본 두 버튼은 아래 주석에 남긴다.
+          <button onClick={() => fileRef.current?.click()} ...>파일 선택</button>
+          <button onClick={() => dirRef.current?.click()} ...>폴더 선택</button>
+          <input ref={fileRef} type="file" multiple accept=".md,.txt" ... />
+      */}
+      <Section
+        className={cn('p-4 mb-5', dragOver && 'border-brand bg-[#f6f9f2]')}
+        onDragOver={(e) => {
+          e.preventDefault()
+          if (!ingestBusy && !extractBusy) setDragOver(true)
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragOver(false)
+          // 폴더 여러 개를 한 번에 받는 유일한 경로 — 대화상자는 폴더 1개만 준다.
+          void filesFromDrop(e.dataTransfer).then(addFiles)
+        }}
+      >
         <div className="flex items-center gap-4">
-          {/*
-            업로드 단위는 둘이다 — 파일 1개~여러 개, 또는 폴더 통째로.
-            `webkitdirectory` 가 붙은 input 은 파일 낱개를 고를 수 없어서 input 을 나눈다.
-          */}
-          <button
-            onClick={() => fileRef.current?.click()}
-            disabled={!!ingestBusy || extractBusy}
-            className="flex items-center gap-[8px] h-[44px] px-[16px] flex-none rounded-[10px] bg-brand text-white text-[13.5px] font-bold cursor-pointer hover:bg-brand-dark disabled:opacity-60"
-          >
-            <Icon name="file" size={18} />
-            파일 선택
-          </button>
-          <button
-            onClick={() => dirRef.current?.click()}
-            disabled={!!ingestBusy || extractBusy}
-            className="flex items-center gap-[8px] h-[44px] px-[16px] flex-none rounded-[10px] border border-[#e0dccf] bg-white text-[13.5px] font-bold text-[#4a483f] cursor-pointer hover:bg-[#f3f1ea] disabled:opacity-60"
-          >
-            <Icon name="folder" size={18} />
-            {needsFolder ? '폴더 다시 선택' : '폴더 선택'}
-          </button>
+          <div className="relative flex-none">
+            <button
+              onClick={() => setPickOpen((v) => !v)}
+              disabled={!!ingestBusy || extractBusy}
+              aria-expanded={pickOpen}
+              className="flex items-center gap-[8px] h-[44px] px-[16px] rounded-[10px] bg-brand text-white text-[13.5px] font-bold cursor-pointer hover:bg-brand-dark disabled:opacity-60"
+            >
+              <Icon name="upload" size={18} />
+              {/* 복원된 목록은 본문이 없어 재선택이 필요하다 — 버튼 문구로 알려준다 */}
+              {picked.length > 0 ? '자료 더 담기' : needsFolder ? '자료 다시 담기' : '자료 담기'}
+              <Icon name="chevDown" size={14} />
+            </button>
+            {pickOpen && (
+              <div className="absolute left-0 top-[50px] z-10 w-[280px] p-[6px] rounded-[10px] border border-card bg-white shadow-[0_6px_18px_rgba(0,0,0,.08)]">
+                <button
+                  onClick={() => {
+                    fileRef.current?.click()
+                    setPickOpen(false)
+                  }}
+                  className="w-full flex items-center gap-[9px] h-9 px-[10px] rounded-[8px] bg-white text-[12.5px] font-semibold text-[#5a5647] text-left cursor-pointer hover:bg-[#f3f1ea]"
+                >
+                  <Icon name="file" size={15} />
+                  파일 선택 <span className="font-normal text-faint">md·txt, 여러 개 가능</span>
+                </button>
+                <button
+                  onClick={() => {
+                    dirRef.current?.click()
+                    setPickOpen(false)
+                  }}
+                  className="w-full flex items-center gap-[9px] h-9 px-[10px] rounded-[8px] bg-white text-[12.5px] font-semibold text-[#5a5647] text-left cursor-pointer hover:bg-[#f3f1ea]"
+                >
+                  <Icon name="folder" size={15} />
+                  폴더 선택 <span className="font-normal text-faint">하위 폴더까지 전부</span>
+                </button>
+                <p className="m-0 px-[10px] py-2 text-[11.5px] text-faint leading-[1.6] border-t border-[#efece2]">
+                  브라우저 대화상자는 <b>폴더를 한 번에 하나만</b> 줍니다. 여러 폴더는 이
+                  버튼을 다시 눌러 담거나(합쳐집니다), 폴더 여러 개를 이 영역에 <b>끌어다
+                  놓으세요</b>.
+                </p>
+              </div>
+            )}
+          </div>
           <input
             ref={fileRef}
             type="file"
@@ -631,7 +784,7 @@ export function CardsView() {
             accept=".md,.txt"
             className="hidden"
             onChange={(e) => {
-              void onPickFiles(e.target.files)
+              void addFiles(Array.from(e.target.files ?? []))
               e.target.value = ''
             }}
           />
@@ -639,12 +792,13 @@ export function CardsView() {
             ref={dirRef}
             type="file"
             multiple
-            accept=".md,.txt"
+            // 폴더 대화상자에는 accept 를 붙이지 않는다 — 걸러내기는 `addFiles` 가 한다.
             // @ts-expect-error 비표준 속성이지만 크로미움·사파리에서 폴더 선택에 필요
             webkitdirectory=""
             className="hidden"
             onChange={(e) => {
-              void onPickFiles(e.target.files)
+              void addFiles(Array.from(e.target.files ?? []))
+              // 같은 폴더를 다시 골라도 change 가 오게 비운다(누적이므로 재선택이 잦다).
               e.target.value = ''
             }}
           />
@@ -691,12 +845,43 @@ export function CardsView() {
             </div>
           ) : !ingest ? (
             <div className="text-[12.5px] text-faint min-w-0">
-              파일이나 폴더를 넣으면 주제별로 묶어 STAR 카드를 만들어 검토 대기에 둡니다.
+              폴더를 고르거나, <b>파일·폴더를 여기로 끌어다 놓으세요</b> — 폴더는 여러 번 담을 수
+              있고 한 번에 여러 개를 놓아도 됩니다.
             </div>
           ) : (
             <div className="flex items-center gap-x-5 gap-y-1 flex-wrap min-w-0 text-[12.5px] text-[#4a483f]">
+              {/* 폴더를 합쳐 담는 기능이므로 "지금 무엇이 담겼는지"를 먼저 보여준다 */}
+              {(pickedFolders.length > 0 || pickedLoose > 0) && (
+                <span
+                  className="flex items-center gap-[5px] min-w-0"
+                  title={[...pickedFolders, pickedLoose > 0 ? `낱개 파일 ${pickedLoose}` : '']
+                    .filter(Boolean)
+                    .join('\n')}
+                >
+                  <Icon name="folder" size={13} />
+                  {pickedFolders.length > 0 && (
+                    <>
+                      폴더 <b>{pickedFolders.length}</b>
+                    </>
+                  )}
+                  {pickedLoose > 0 && (
+                    <>
+                      {pickedFolders.length > 0 && ' · '}파일 <b>{pickedLoose}</b>
+                    </>
+                  )}
+                  <button
+                    onClick={clearPicked}
+                    disabled={!!ingestBusy || extractBusy}
+                    title="담은 파일 비우기"
+                    className="ml-[3px] w-[18px] h-[18px] grid place-items-center rounded border border-[#e0dccf] bg-white text-[#8a877d] cursor-pointer hover:bg-[#f3f1ea] disabled:opacity-60"
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </span>
+              )}
+              {/* `stats.files` 대신 실측 합(totalDocs) — 위 주석 참조 */}
               <span>
-                문서 <b>{ingest.stats.files}</b>
+                문서 <b>{totalDocs}</b>
               </span>
               <span>
                 경험 <b>{ingest.clusters.length}</b>
@@ -704,11 +889,15 @@ export function CardsView() {
               <span>
                 부품 <b>{ingest.stats.salvaged}</b>
               </span>
-              {ingest.stats.withError > 0 && (
-                <span>
-                  에러 기록 <b>{ingest.stats.withError}</b>
-                </span>
-              )}
+              {/*
+                2026-08-01: `에러 기록 N` 칩 제거(요청) — 화면에서 부품 쪽으로 합친다.
+                더하지 않는 이유: 별도 분류가 아니라 **문서의 속성**이라 이미 경험·부품에
+                포함돼 있다(`clustered + salvaged = 전체`). 더하면 같은 문서를 두 번 센다.
+                DB·태그(`markers`)와 트러블슈팅 판정은 그대로 둔다 — 표시만 뺀 것이다.
+                  {ingest.stats.withError > 0 && (
+                    <span>에러 기록 <b>{ingest.stats.withError}</b></span>
+                  )}
+              */}
               {ingest.maskSummary.length > 0 && (
                 <span className="flex items-center gap-[5px] text-[#8a6d1f]">
                   <Icon name="shield" size={13} />
@@ -727,27 +916,111 @@ export function CardsView() {
                   전송 <b>{((sentStat.sent / sentStat.total) * 100).toFixed(0)}%</b>
                 </span>
               )}
-              {/* 추출이 실패했거나 중간에 멈춘 경험 — 여기서 다시 돌린다 */}
+              {/*
+                STAR 가 없는 경험을 추출한다. 2026-08-01부터 임포트가 자동으로 돌리지
+                않으므로(폴더 여러 개를 담는 동안 AI 호출이 시작되면 안 된다) 이 버튼이
+                2단계 이후의 **시작 지점**이다 → 눈에 띄게 둔다.
+              */}
               {missing.length > 0 && (
                 <button
                   onClick={() => void runClusterExtract(missing)}
-                  disabled={extractBusy || needsFolder}
-                  title={needsFolder ? '본문이 로컬에 없어요 — 폴더를 다시 선택하세요' : undefined}
-                  className="flex items-center gap-[5px] h-7 px-[10px] rounded-md border border-[#e0dccf] bg-white text-[11.5px] font-semibold text-[#8a6d1f] cursor-pointer hover:bg-[#f3f1ea] disabled:opacity-60"
+                  disabled={!!ingestBusy || extractBusy || needsFolder}
+                  title={
+                    needsFolder
+                      ? '본문이 로컬에 없어요 — 폴더를 다시 선택하세요'
+                      : '경험 1개당 AI 호출 1회가 나갑니다'
+                  }
+                  className="flex items-center gap-[5px] h-8 px-[12px] rounded-md bg-brand text-white text-[12px] font-bold cursor-pointer hover:bg-brand-dark disabled:opacity-60"
                 >
                   <Icon name="rag" size={13} />
-                  STAR 미생성 {missing.length} 다시 만들기
+                  STAR 카드 만들기 {missing.length}
                 </button>
               )}
             </div>
           )}
         </div>
 
+        {/*
+          임포트 분해 트리 — 문서가 경험·부품으로 어떻게 갈렸는지 올리자마자 보인다.
+          숫자는 전부 `clusters`·`salvage` 실측이라 임포트 직후와 복원 후가 같다.
+        */}
+        {ingest && !ingestBusy && totalDocs > 0 && (
+          <div className="mt-3 p-3 rounded-lg bg-[#faf9f4] border border-[#e6e2d6] text-[12px] text-[#5a5647]">
+            <div className="flex items-center gap-2">
+              <span className="text-[12.5px] font-bold text-heading">
+                문서 <span className="text-brand">{totalDocs}</span>건이 이렇게 나뉘었어요
+              </span>
+              <button
+                onClick={() => setTreeOpen((v) => !v)}
+                aria-expanded={treeOpen}
+                className="ml-auto h-6 px-[9px] rounded-md border border-[#e0dccf] bg-white text-[11.5px] font-semibold text-[#8a877d] cursor-pointer hover:bg-[#f3f1ea]"
+              >
+                {treeOpen ? '접기' : '펼치기'}
+              </button>
+            </div>
+
+            {treeOpen && (
+              <div className="mt-[6px]">
+                <TreeRow
+                  pipe="├─"
+                  label="경험 · 주제로 묶임"
+                  count={ingest.clusters.length}
+                  unit="개"
+                  note={`문서 ${clusteredDocs}건`}
+                  strong
+                />
+                {troubleshootCount > 0 && (
+                  <TreeRow
+                    pipe="│  ├─"
+                    label="문제해결 기록"
+                    count={troubleshootCount}
+                    unit="개"
+                    note="문제 + 해결이 함께 있는 경험"
+                  />
+                )}
+                <TreeRow
+                  pipe="│  └─"
+                  label="그 외 주제"
+                  count={ingest.clusters.length - troubleshootCount}
+                  unit="개"
+                />
+                <TreeRow
+                  pipe="└─"
+                  label="부품 · 카드로 만들기엔 재료가 얇음"
+                  count={salvagedDocs}
+                  unit="건"
+                  note={`${ingest.salvage.length}개 사유`}
+                  strong
+                />
+                {ingest.salvage.map((g, i) => (
+                  <TreeRow
+                    key={g.reason}
+                    pipe={i === ingest.salvage.length - 1 ? '   └─' : '   ├─'}
+                    label={g.reason}
+                    count={g.files.length}
+                    unit="건"
+                  />
+                ))}
+                <p className="m-0 mt-2 pt-2 border-t border-[#efece2] text-[11.5px] text-faint leading-[1.6]">
+                  문서 하나는 <b>경험 아니면 부품 한쪽에만</b> 들어갑니다 — {clusteredDocs} +{' '}
+                  {salvagedDocs} = {totalDocs}건.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
         {importHelp && (
           <div className="mt-3 p-3 rounded-lg bg-[#faf9f4] border border-[#e6e2d6] text-[12px] text-[#5a5647] leading-[1.75]">
-            <b>md·txt 파일을 낱개로 고르거나, 볼트 폴더를 통째로 고르세요.</b> 읽기·마스킹·주제
-            분류가 전부 이 브라우저에서 끝납니다. 브라우저가 “업로드하시겠습니까?”라고 묻지만 이 단계에서 전송되는 건{' '}
-            <b>없습니다</b> — 첨부(png·hwp 등)는 읽지도 않고 md/txt만 읽습니다.
+            <b>폴더 선택</b>으로 볼트 폴더를 통째로 담습니다. 대화상자는 폴더를 한 번에 하나만
+            주므로, <b>여러 폴더는 버튼을 여러 번 눌러 담거나</b> 이 영역에 폴더 여러 개를 한꺼번에{' '}
+            <b>끌어다 놓으세요</b>(낱개 md·txt 파일도 끌어다 놓으면 됩니다). 담을 때마다 전체를
+            다시 묶으므로 순서는 상관없습니다.
+            <br />
+            읽기·마스킹·주제 분류가 전부 이 브라우저에서 끝납니다. 브라우저가
+            “업로드하시겠습니까?”라고 묻지만 이 단계에서 전송되는 건 <b>없습니다</b> —
+            첨부(png·hwp 등)는 읽지도 않고 md/txt만 읽습니다. AI 호출은 담기가 끝난 뒤{' '}
+            <b>`STAR 카드 만들기`</b>를 눌러야 시작됩니다.
             <br />
             저장되는 것은 <b>경험·부품 요약과 STAR 카드</b>뿐이고, 볼트 원문·파일 경로·문서 제목은
             DB에 넣지 않습니다. 그래서 새로고침 뒤 <b>새 추출을 하려면 폴더를 다시 골라야</b>

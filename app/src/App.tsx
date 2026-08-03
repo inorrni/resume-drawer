@@ -20,6 +20,10 @@ import { useHashNav } from '@/lib/useHashNav'
 import { askAssistant } from '@/api/assist'
 import type { CalView, ChatMsg } from '@/types'
 
+/** 마지막으로 보던 캘린더 뷰(일간/타임라인/주간/월간)를 브라우저에 남긴다. */
+const CAL_KEY = 'rd.calView'
+const CAL_KEYS: CalView[] = ['day', 'timeline', 'week', 'month']
+
 export default function App() {
   const { session, loading } = useAuth()
 
@@ -43,8 +47,18 @@ function AppView() {
   // 각 뷰의 서브 상태(탭·토글 등)는 해당 뷰가 자체 useState로 관리.
   // 화면 경로는 URL 해시(`#/cards`)에 남긴다 — 새로고침·뒤로가기에서 화면이 유지된다.
   const [nav, setNav] = useHashNav()
-  // 월간 뷰에 공고 마감일이 얹혀 있어 기본값으로 둔다(주간 격자에는 날짜가 없다).
-  const [cal, setCal] = useState<CalView>('month')
+  // 캘린더 뷰는 **브라우저에 남긴다** — 재접속하면 마지막에 보던 뷰로 연다(2026-08-03 요청).
+  // 해시가 아니라 localStorage 인 이유: 캘린더 뷰는 링크로 공유할 만한 상태가 아니고,
+  // 홈(`#/home`) 안의 개인 취향이라 URL 을 더럽힐 필요가 없다.
+  // 원본: const [cal, setCal] = useState<CalView>('month')  // 월간 고정 시작
+  const [cal, setCalState] = useState<CalView>(() => {
+    const saved = localStorage.getItem(CAL_KEY)
+    return CAL_KEYS.includes(saved as CalView) ? (saved as CalView) : 'month'
+  })
+  const setCal = (v: CalView) => {
+    setCalState(v)
+    localStorage.setItem(CAL_KEY, v)
+  }
 
   // 대화는 **페이지가 아니라 사용자에게 속한다** — App 이 들고 있어 화면을 옮겨도 이어진다.
   const [chat, setChat] = useState<ChatMsg[]>([])

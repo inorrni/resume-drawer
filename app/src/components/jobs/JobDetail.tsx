@@ -6,6 +6,7 @@ import {
   downloadAttachment,
   downloadAttachmentsAsZip,
 } from '@/api/attachment'
+import { JobMemos } from './JobMemos'
 import type { Job } from '@/types/domain'
 
 // 공고 상세 — ALIO `detail.do` 원본(rd_jobs.detail)을 사람이 읽는 형태로 편다.
@@ -264,6 +265,9 @@ export function JobDetail({ job, onBack }: { job: Job; onBack: () => void }) {
       )}
 
       <div className="flex flex-col gap-4 min-w-0">
+          {/* 메모 — 날짜를 넣으면 홈 캘린더에 함께 뜬다(2026-08-03 요청) */}
+          <JobMemos job={job} />
+
           {/* 요약 */}
           <Section className="p-5">
             <h2 className="m-0 mb-4 text-[16px] font-bold text-heading">채용 개요</h2>

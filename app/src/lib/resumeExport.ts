@@ -1,9 +1,9 @@
 import type { ResumeSections } from '@/types/domain'
 
-// 이력서 내보내기 — 의존성 없이 브라우저 기능만 쓴다.
+// 이력서 내보내기 — 새 의존성 없이 브라우저 기능 + 이미 있는 fflate 로만 만든다.
 //
 //  · 텍스트/Markdown : Blob 다운로드
-//  · Word(.doc)      : HTML 을 Word 가 여는 형식으로 감싼 Blob (docx 라이브러리 불필요)
+//  · Word(.docx)     : OOXML 패키지를 직접 조립해 zip (아래 exportDocx 주석 참조)
 //  · PDF             : 인쇄 창(window.print) — 사용자가 "PDF로 저장"을 고른다
 //
 // 한글(.hwp)은 제외했다 — 브라우저에서 생성할 방법이 없다(2026-07-27 결정).
@@ -69,16 +69,127 @@ export function exportText(md: string, name: string) {
   download(new Blob([md], { type: 'text/plain;charset=utf-8' }), `${name}.txt`)
 }
 
-/** Word 가 여는 HTML 문서(.doc). docx 라이브러리 없이 서식이 유지된다. */
-export function exportWord(md: string, name: string) {
-  const html =
-    `<html xmlns:o="urn:schemas-microsoft-com:office:office" ` +
-    `xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">` +
-    `<head><meta charset="utf-8"><title>${esc(name)}</title>` +
-    `<style>body{font-family:'맑은 고딕',sans-serif;font-size:11pt;line-height:1.7}` +
-    `h1{font-size:20pt;margin:0 0 4pt}h2{font-size:13pt;color:#3a5a40;margin:14pt 0 6pt}` +
-    `p{margin:3pt 0}</style></head><body>${toHtml(md)}</body></html>`
-  download(new Blob([html], { type: 'application/msword;charset=utf-8' }), `${name}.doc`)
+/*
+ * 2026-08-01: `.doc`(HTML 위장) 폐기 — 메뉴는 `Word (.docx)` 라고 하는데 실제로는 HTML 을
+ * `application/msword` 로 감싼 `.doc` 였다. 확장자와 내용이 달라 최신 Word 는 열기를
+ * 거부하고(맥 Pages 는 아예 못 연다) 사용자가 "열리지 않는다"고 보고했다.
+ * 아래 원본은 되살릴 판단이 필요할 때를 위해 남긴다.
+ *
+ *   export function exportWord(md: string, name: string) {
+ *     const html =
+ *       `<html xmlns:o="urn:schemas-microsoft-com:office:office" ` +
+ *       `xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">` +
+ *       `<head><meta charset="utf-8"><title>${esc(name)}</title>` +
+ *       `<style>body{font-family:'맑은 고딕',sans-serif;font-size:11pt;line-height:1.7}` +
+ *       `h1{font-size:20pt;margin:0 0 4pt}h2{font-size:13pt;color:#3a5a40;margin:14pt 0 6pt}` +
+ *       `p{margin:3pt 0}</style></head><body>${toHtml(md)}</body></html>`
+ *     download(new Blob([html], { type: 'application/msword;charset=utf-8' }), `${name}.doc`)
+ *   }
+ */
+
+/** XML 텍스트 노드 이스케이프. 제어문자는 XML 이 금지하므로 함께 턴다. */
+const xesc = (t: string) =>
+  t
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+
+/** w:sz 는 **half-point** 다(11pt → 22). 한 곳에서만 환산한다. */
+const halfPt = (pt: number) => String(pt * 2)
+
+/**
+ * 문단 하나. Word 기본 스타일에 기대지 않고 서식을 런에 직접 준다
+ * (그래야 `styles.xml` 없이도 어느 뷰어에서나 같게 보인다).
+ */
+function para(
+  text: string,
+  o: { pt: number; bold?: boolean; color?: string; before?: number; after?: number; indent?: number } ,
+): string {
+  const pPr =
+    `<w:pPr><w:spacing w:before="${o.before ?? 0}" w:after="${o.after ?? 60}"` +
+    ` w:line="300" w:lineRule="auto"/>` +
+    (o.indent ? `<w:ind w:left="${o.indent}"/>` : '') +
+    `</w:pPr>`
+  const rPr =
+    `<w:rPr>` +
+    // 한글은 eastAsia 폰트를 따로 지정해야 Word 가 맑은 고딕으로 잡는다.
+    `<w:rFonts w:ascii="Malgun Gothic" w:eastAsia="맑은 고딕" w:hAnsi="Malgun Gothic" w:cs="Malgun Gothic"/>` +
+    (o.bold ? '<w:b/>' : '') +
+    (o.color ? `<w:color w:val="${o.color}"/>` : '') +
+    `<w:sz w:val="${halfPt(o.pt)}"/><w:szCs w:val="${halfPt(o.pt)}"/>` +
+    `</w:rPr>`
+  // xml:space="preserve" 가 없으면 앞뒤 공백이 사라진다.
+  return `<w:p>${pPr}<w:r>${rPr}<w:t xml:space="preserve">${xesc(text)}</w:t></w:r></w:p>`
+}
+
+/** 마크다운 → OOXML 본문. toHtml 과 같은 규칙(제목·불릿·문단)만 다룬다. */
+function toDocxBody(md: string): string {
+  return md
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((t) => {
+      if (t.startsWith('## ')) return para(t.slice(3), { pt: 13, bold: true, color: '3A5A40', before: 280, after: 120 })
+      if (t.startsWith('# ')) return para(t.slice(2), { pt: 20, bold: true, after: 80 })
+      if (t.startsWith('•') || t.startsWith('- ')) return para(t, { pt: 11, indent: 240 })
+      return para(t, { pt: 11 })
+    })
+    .join('')
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+/**
+ * 진짜 `.docx`(OOXML 패키지)를 만든다.
+ *
+ * docx 는 정해진 부품을 담은 zip 이다. Word 가 열려면 최소 세 개가 있어야 한다 —
+ * `[Content_Types].xml`(부품별 MIME), `_rels/.rels`(진입점이 word/document.xml 이라는 선언),
+ * `word/document.xml`(본문). 서식은 런에 직접 주므로 `styles.xml` 은 없어도 된다.
+ * zip 은 이미 쓰고 있는 `fflate` 로 만든다(새 의존성 0).
+ */
+export async function buildDocx(md: string): Promise<Blob> {
+  const { zipSync, strToU8 } = await import('fflate')
+  const decl = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+
+  const contentTypes =
+    `${decl}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Override PartName="/word/document.xml" ContentType="${DOCX_MIME}.main+xml"/>` +
+    `</Types>`
+
+  const rels =
+    `${decl}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Target="word/document.xml" ` +
+    `Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>` +
+    `</Relationships>`
+
+  const document =
+    `${decl}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+    `<w:body>${toDocxBody(md)}` +
+    // A4 + 20mm 여백(twip: 1mm ≈ 56.7)
+    `<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>` +
+    `<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" ` +
+    `w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>` +
+    `</w:body></w:document>`
+
+  // `[Content_Types].xml` 을 먼저 넣는다 — 앞쪽에 오길 기대하는 뷰어가 있다.
+  const zipped = zipSync({
+    '[Content_Types].xml': strToU8(contentTypes),
+    '_rels/.rels': strToU8(rels),
+    'word/document.xml': strToU8(document),
+  })
+
+  // fflate 의 Uint8Array 는 ArrayBufferLike 라 Blob 에 그대로 못 넣는다 — 복사해서 넘긴다.
+  const bytes = new Uint8Array(zipped)
+  return new Blob([bytes.buffer as ArrayBuffer], { type: DOCX_MIME })
+}
+
+/** 생성과 다운로드를 나눈 이유: 패키지가 실제로 Word 에서 열리는지 따로 검증하기 위해. */
+export async function exportDocx(md: string, name: string): Promise<void> {
+  download(await buildDocx(md), `${name}.docx`)
 }
 
 /**

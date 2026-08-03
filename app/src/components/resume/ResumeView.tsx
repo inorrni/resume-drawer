@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from '@/lib/icons'
 import { Section } from '@/components/ui/Section'
 import { Toggle } from '@/components/ui/Toggle'
 import { ImageSlot } from '@/components/ui/ImageSlot'
 // 우측 열(버전 히스토리·템플릿)을 걷어내면서 `cn` 을 쓰는 자리가 없어졌다(2026-07-29).
-// import { cn } from '@/lib/cn'
+// → 섹션 순서 드래그의 상태 표시(끌리는 행·놓일 자리)에 다시 필요해졌다(2026-08-02).
+import { cn } from '@/lib/cn'
 import {
   useAddResumeVersion,
   useProfile,
@@ -12,7 +13,8 @@ import {
   useSaveResumeSections,
 } from '@/hooks/useProfile'
 import { resumeVersionLabel } from '@/api/resumeVersions'
-import { exportPdf, exportText, exportWord, toMarkdown } from '@/lib/resumeExport'
+import { exportDocx, exportPdf, exportText, toMarkdown } from '@/lib/resumeExport'
+import { mergeResumeImport, parseResumeMarkdown, skillGroups } from '@/lib/resumeImport'
 // 승인 경험카드는 본문 아래가 아니라 **우측 패널**(MatchAside)로 옮겼다(2026-07-29 지시).
 // import { useCards } from '@/hooks/useCards'
 import { friendlyError } from '@/lib/friendlyError'
@@ -97,6 +99,21 @@ const DEFAULTS: ResumeSections = {
 const inputCls =
   'w-full h-9 px-3 border border-[#e0dccf] rounded-[8px] bg-white text-[12.5px] text-ink outline-none focus:border-brand'
 
+/** 칩 한 알. 핵심역량과 기술스택이 같은 모양이어야 해서 한 곳에 둔다(2026-08-02). */
+const chipCls =
+  'text-[12px] font-semibold text-[#3a5a40] bg-[#eef2e8] border border-[#d7e0cd] px-[11px] py-[5px] rounded-[14px]'
+
+
+/**
+ * 저장된 순서를 현재 섹션 목록에 맞춘다(2026-08-02).
+ * 저장본에 없는 섹션(나중에 늘어난 것)은 뒤에 붙이고, 사라진 이름은 버린다 —
+ * 그래야 옛 버전을 열어도 섹션이 통째로 빠지지 않는다.
+ */
+const orderOf = (s?: ResumeSections | null): string[] => {
+  const saved = (s?.order ?? []).filter((n) => sectionNames.includes(n))
+  return [...saved, ...sectionNames.filter((n) => !saved.includes(n))]
+}
+
 /** 켜져 있는 섹션의 집합. 이 값이 바뀌면 "섹션 구성 추가/제거" = major 버전이다. */
 const enabledKey = (s?: ResumeSections | null) =>
   Object.entries(s?.enabled ?? {})
@@ -124,6 +141,8 @@ export function ResumeView() {
   /** null = 최신(편집 가능). 과거 버전을 고르면 그 스냅샷을 읽기 전용으로 본다. */
   const [verId, setVerId] = useState<string | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
+  /** "파일 추가" 는 숨긴 file input 을 대신 누른다(버튼 모양을 그대로 두려고). */
+  const fileRef = useRef<HTMLInputElement>(null)
 
   // 저장본이 있으면 그것으로, 없으면 기본값으로 채운다(입력 중 덮어쓰지 않게 한 번만).
   useEffect(() => {
@@ -131,7 +150,8 @@ export function ResumeView() {
     const saved = profile.resume_sections ?? {}
     const next: ResumeSections = {
       enabled: { ...DEFAULTS.enabled, ...(saved.enabled ?? {}) },
-      order: saved.order ?? sectionNames,
+      // 저장본 순서에 없는 섹션은 뒤에 붙인다(원본: saved.order ?? sectionNames).
+      order: orderOf(saved as ResumeSections),
       basic: { ...DEFAULTS.basic, ...(saved.basic ?? {}) },
       intro: saved.intro ?? DEFAULTS.intro,
       core: saved.core ?? DEFAULTS.core,
@@ -157,6 +177,24 @@ export function ResumeView() {
   useEffect(() => {
     if (verId && !verList?.some((v) => v.id === verId)) setVerId(null)
   }, [verList, verId])
+
+  /** 화면에 그릴 섹션 순서. 목록·본문·내보내기가 모두 이 하나를 본다. */
+  const order = orderOf(shown)
+
+  // ── 섹션 순서 드래그 ──
+  // "드래그하여 순서 변경"이라고 써 있는데 grip 은 장식이고 핸들러가 없었다(2026-08-02).
+  // HTML5 DnD 로 붙인다 — 새 의존성 없이 목록 하나에 필요한 최소한이다.
+  const [dragIdx, setDragIdx] = useState<number | null>(null)
+  const [overIdx, setOverIdx] = useState<number | null>(null)
+  const moveSection = (from: number, to: number) => {
+    if (readOnly || from === to) return
+    setDraft((d) => {
+      const next = orderOf(d)
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      return { ...d, order: next }
+    })
+  }
 
   const on = (name: string) => shown.enabled?.[name] ?? false
   const toggle = (name: string) => {
@@ -194,13 +232,43 @@ export function ResumeView() {
     }
   }
 
+  /**
+   * 마크다운(.md/.txt) 을 읽어 초안을 채운다.
+   * 저장은 하지 않는다 — 화면에서 확인하고 "저장"을 눌러야 버전이 된다.
+   */
+  const onPickFiles = async (files: FileList | null) => {
+    if (!files?.length || readOnly) return
+    setMsg(null)
+    try {
+      const filled: string[] = []
+      let next = draft
+      for (const f of [...files]) {
+        const r = parseResumeMarkdown(await f.text())
+        next = mergeResumeImport(next, r.sections)
+        for (const n of r.filled) if (!filled.includes(n)) filled.push(n)
+      }
+      if (filled.length === 0) {
+        setMsg('이력서 섹션을 찾지 못했어요 — 문서에 `## 경력사항` 같은 제목이 있어야 합니다.')
+        return
+      }
+      setDraft(next)
+      // 가져온 내용은 손볼 것이 있기 마련이다 — 읽기 화면이 아니라 **편집창**으로 연다.
+      setEditing(true)
+      setMsg(`${filled.join(' · ')} 를 채웠어요. 편집창에서 다듬고 저장하세요.`)
+    } catch (e) {
+      setMsg(friendlyError(e))
+    }
+  }
+
   const basic = shown.basic ?? {}
 
   const runExport = (label: string) => {
-    const md = toMarkdown(shown, sectionNames)
+    // 내보내기도 화면과 같은 순서로 나가야 한다 — 원본: toMarkdown(shown, sectionNames)
+    const md = toMarkdown(shown, order)
     const name = `${basic.name || '이력서'}_이력서`
     if (label.startsWith('PDF')) exportPdf(md, name)
-    else if (label.startsWith('Word')) exportWord(md, name)
+    // docx 는 zip 조립이라 비동기다 — 실패를 삼키면 "눌러도 아무 일이 없다"가 된다.
+    else if (label.startsWith('Word')) void exportDocx(md, name).catch((e) => alert(friendlyError(e)))
     else exportText(md, name)
   }
   const contact: [string, keyof NonNullable<ResumeSections['basic']>, string][] = [
@@ -210,6 +278,156 @@ export function ResumeView() {
     ['link', 'link', '링크'],
     ['cal', 'birth', '생년월일'],
   ]
+
+  /** 기본정보 — 아래 순서 렌더가 쓰는 블록. 내용은 원본 그대로다. */
+  const basicBlock = on('기본정보') && (
+    <div className="flex items-start gap-5 pb-5 border-b border-[#f0eee6]">
+      <div className="w-[96px] h-[124px] flex-none">
+        <ImageSlot shape="rect" placeholder="증명사진" />
+      </div>
+      <div className="min-w-0 flex-1">
+        {editing ? (
+          <div className="flex flex-col gap-2">
+            <input
+              value={basic.name ?? ''}
+              onChange={(e) => setBasic('name', e.target.value)}
+              placeholder="이름"
+              className={inputCls}
+            />
+            <input
+              value={basic.title ?? ''}
+              onChange={(e) => setBasic('title', e.target.value)}
+              placeholder="직함 (예: 개발자 | 백엔드 중심)"
+              className={inputCls}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              {contact.map(([, key, ph]) => (
+                <input
+                  key={key}
+                  value={basic[key] ?? ''}
+                  onChange={(e) => setBasic(key, e.target.value)}
+                  placeholder={ph}
+                  className={inputCls}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="text-[24px] font-extrabold text-heading tracking-[-.5px]">
+              {basic.name || '이름을 입력하세요'}
+            </div>
+            <div className="mt-1 text-[13.5px] text-[#5a7a5f] font-semibold">
+              {basic.title}
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-x-5 gap-y-[6px] text-[12px] text-[#5a5647]">
+              {contact.map(([icon, key]) =>
+                basic[key] ? (
+                  <div key={key} className="flex items-center gap-[6px] min-w-0">
+                    <span className="text-[#a8a599] flex flex-none">
+                      <Icon name={icon as 'mail'} />
+                    </span>
+                    <span className="truncate">{basic[key]}</span>
+                  </div>
+                ) : null,
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+
+  /** 소개문 — 섹션이 아니라 기본정보에 딸린 문단이다. */
+  const introBlock = editing ? (
+    <textarea
+      value={shown.intro ?? ''}
+      onChange={(e) => setDraft((d) => ({ ...d, intro: e.target.value }))}
+      placeholder="자기소개 한 문단"
+      className="mt-5 w-full min-h-[76px] p-3 border border-[#e0dccf] rounded-[9px] text-[13px] leading-[1.85] outline-none focus:border-brand resize-y"
+    />
+  ) : (
+    shown.intro && (
+      <p className="mt-5 mb-0 text-[13px] text-[#4a483f] leading-[1.85]">
+        {shown.intro}
+      </p>
+    )
+  )
+
+  /** 핵심역량 — 칩 목록. */
+  const coreBlock = on('핵심역량') && (
+    <div className="mt-6">
+      <h3 className="m-0 mb-[14px] text-[16px] font-extrabold text-brand">핵심역량</h3>
+      {editing ? (
+        <input
+          value={(shown.core ?? []).join(', ')}
+          onChange={(e) =>
+            setDraft((d) => ({
+              ...d,
+              core: e.target.value
+                .split(',')
+                .map((x) => x.trim())
+                .filter(Boolean),
+            }))
+          }
+          placeholder="쉼표로 구분 (예: 문제 해결력, 백엔드 개발)"
+          className={inputCls}
+        />
+      ) : (
+        <div className="flex flex-wrap gap-[7px]">
+          {(shown.core ?? []).map((c) => (
+            <span key={c} className={chipCls}>
+              {c}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+
+  /** 자유 서술 섹션 하나. */
+  const textBlock = (name: string) => (
+    <div key={name} className="mt-7">
+      <h3 className="m-0 mb-[14px] text-[16px] font-extrabold text-brand">{name}</h3>
+      {editing ? (
+        <textarea
+          value={shown.text?.[name] ?? ''}
+          onChange={(e) => setText(name, e.target.value)}
+          placeholder={`${name} 내용을 입력하세요`}
+          className="w-full min-h-[120px] p-3 border border-[#e0dccf] rounded-[9px] text-[12.5px] leading-[1.8] outline-none focus:border-brand resize-y"
+        />
+      ) : name === '기술스택' && shown.text?.[name]?.trim() ? (
+        // 기술스택은 핵심역량과 같은 칩으로 그린다(2026-08-02 지시).
+        // 편집은 그대로 textarea — 구분 라벨·순서를 자유롭게 고칠 수 있어야 한다.
+        <div className="flex flex-col gap-[10px]">
+          {skillGroups(shown.text[name]).map((g, gi) => (
+            <div key={gi} className="flex items-start gap-[10px]">
+              {g.label && (
+                <span className="w-[74px] flex-none pt-[5px] text-[11.5px] font-bold text-[#8a877d]">
+                  {g.label}
+                </span>
+              )}
+              <div className="flex flex-wrap gap-[7px] min-w-0">
+                {g.items.map((t, ti) => (
+                  <span key={`${t}-${ti}`} className={chipCls}>
+                    {t}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : shown.text?.[name]?.trim() ? (
+        <p className="m-0 text-[12.5px] text-[#4a483f] leading-[1.8] whitespace-pre-wrap">
+          {shown.text[name]}
+        </p>
+      ) : (
+        <p className="m-0 text-[12px] text-[#c4c1b5]">
+          아직 내용이 없습니다 — 편집을 눌러 작성하세요.
+        </p>
+      )}
+    </div>
+  )
 
   return (
     <div className="px-[30px] pt-[6px] pb-[34px]">
@@ -278,7 +496,24 @@ export function ResumeView() {
             </>
           ) : (
             <>
-              <button className="flex items-center gap-[7px] h-[42px] px-4 border border-[#e0dccf] rounded-[10px] bg-white text-[13px] font-semibold text-[#4a483f] cursor-pointer hover:bg-[#f3f1ea]">
+              {/* 2026-08-02: 동작이 없던 버튼에 **md 가져오기**를 배선했다.
+                  input 은 화면에서 숨기고 버튼이 대신 누른다(버튼 모양 유지). */}
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".md,.txt,.markdown,text/markdown,text/plain"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void onPickFiles(e.target.files)
+                  e.target.value = '' // 같은 파일을 다시 골라도 change 가 뜨게 비운다
+                }}
+              />
+              <button
+                onClick={() => fileRef.current?.click()}
+                title="이력서 항목이 정리된 마크다운(.md)을 골라 섹션을 채웁니다"
+                className="flex items-center gap-[7px] h-[42px] px-4 border border-[#e0dccf] rounded-[10px] bg-white text-[13px] font-semibold text-[#4a483f] cursor-pointer hover:bg-[#f3f1ea]"
+              >
                 <Icon name="upload" />
                 파일 추가
               </button>
@@ -356,12 +591,46 @@ export function ResumeView() {
             <p className="mt-[6px] mb-[14px] text-[11.5px] text-[#a8a599]">드래그하여 순서 변경</p>
 
             <div className="flex flex-col gap-[7px]">
-              {sectionNames.map((name, i) => (
+              {/* 원본 — 드래그가 없던 목록: {sectionNames.map((name, i) => (<div className="…border-card…">
+                  <span className="…cursor-grab"><Icon name="grip" /></span> … */}
+              {order.map((name, i) => (
                 <div
                   key={name}
-                  className="flex items-center gap-[9px] px-[10px] py-[9px] rounded-[9px] border border-card bg-white"
+                  draggable={!readOnly}
+                  onDragStart={(e) => {
+                    setDragIdx(i)
+                    e.dataTransfer.effectAllowed = 'move'
+                    // 데이터를 싣지 않으면 파이어폭스가 드래그를 시작하지 않는다.
+                    e.dataTransfer.setData('text/plain', name)
+                  }}
+                  onDragOver={(e) => {
+                    if (dragIdx === null) return
+                    e.preventDefault() // 이걸 빼면 drop 이 아예 오지 않는다
+                    e.dataTransfer.dropEffect = 'move'
+                    setOverIdx(i)
+                  }}
+                  onDragLeave={() => setOverIdx((v) => (v === i ? null : v))}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    if (dragIdx !== null) moveSection(dragIdx, i)
+                    setDragIdx(null)
+                    setOverIdx(null)
+                  }}
+                  onDragEnd={() => {
+                    setDragIdx(null)
+                    setOverIdx(null)
+                  }}
+                  className={cn(
+                    'flex items-center gap-[9px] px-[10px] py-[9px] rounded-[9px] border bg-white',
+                    dragIdx === i
+                      ? 'border-brand opacity-40'
+                      : overIdx === i && dragIdx !== null
+                        ? 'border-brand'
+                        : 'border-card',
+                    readOnly ? '' : 'cursor-grab active:cursor-grabbing',
+                  )}
                 >
-                  <span className="text-[#c4c1b5] flex flex-none cursor-grab">
+                  <span className="text-[#c4c1b5] flex flex-none">
                     <Icon name="grip" />
                   </span>
                   <span className="w-[18px] h-[18px] flex-none rounded-full bg-[#f3f1ea] text-[#8a877d] grid place-items-center text-[10px] font-bold">
@@ -404,137 +673,23 @@ export function ResumeView() {
           {/* ── col2: 이력서 본문 (편집 가능) ── */}
           <div className="flex flex-col gap-4 min-w-0">
             <Section className="p-[26px]">
-              {/* 기본정보 */}
-              {on('기본정보') && (
-                <div className="flex items-start gap-5 pb-5 border-b border-[#f0eee6]">
-                  <div className="w-[96px] h-[124px] flex-none">
-                    <ImageSlot shape="rect" placeholder="증명사진" />
+              {/* 섹션 본문 — 왼쪽 "섹션 구성"에서 끌어 놓은 **순서(`order`)대로** 그린다(2026-08-02).
+                  전에는 기본정보 → 소개문 → 핵심역량 → 자유서술 순서가 JSX 에 박혀 있어, 목록에서
+                  순서를 바꿔도 본문은 그대로였다. 블록은 그대로 두고 **순서만 데이터로** 뺐다.
+                  소개문은 기본정보에 딸린 문단이라 함께 움직인다 — 기본정보를 끄면 예전처럼 맨 위. */}
+              {!on('기본정보') && introBlock}
+              {order.filter(on).map((name) =>
+                name === '기본정보' ? (
+                  <div key={name}>
+                    {basicBlock}
+                    {introBlock}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    {editing ? (
-                      <div className="flex flex-col gap-2">
-                        <input
-                          value={basic.name ?? ''}
-                          onChange={(e) => setBasic('name', e.target.value)}
-                          placeholder="이름"
-                          className={inputCls}
-                        />
-                        <input
-                          value={basic.title ?? ''}
-                          onChange={(e) => setBasic('title', e.target.value)}
-                          placeholder="직함 (예: 개발자 | 백엔드 중심)"
-                          className={inputCls}
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          {contact.map(([, key, ph]) => (
-                            <input
-                              key={key}
-                              value={basic[key] ?? ''}
-                              onChange={(e) => setBasic(key, e.target.value)}
-                              placeholder={ph}
-                              className={inputCls}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="text-[24px] font-extrabold text-heading tracking-[-.5px]">
-                          {basic.name || '이름을 입력하세요'}
-                        </div>
-                        <div className="mt-1 text-[13.5px] text-[#5a7a5f] font-semibold">
-                          {basic.title}
-                        </div>
-                        <div className="mt-3 grid grid-cols-2 gap-x-5 gap-y-[6px] text-[12px] text-[#5a5647]">
-                          {contact.map(([icon, key]) =>
-                            basic[key] ? (
-                              <div key={key} className="flex items-center gap-[6px] min-w-0">
-                                <span className="text-[#a8a599] flex flex-none">
-                                  <Icon name={icon as 'mail'} />
-                                </span>
-                                <span className="truncate">{basic[key]}</span>
-                              </div>
-                            ) : null,
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
+                ) : name === '핵심역량' ? (
+                  <div key={name}>{coreBlock}</div>
+                ) : TEXT_SECTIONS.includes(name) ? (
+                  textBlock(name)
+                ) : null,
               )}
-
-              {/* 소개문 */}
-              {editing ? (
-                <textarea
-                  value={shown.intro ?? ''}
-                  onChange={(e) => setDraft((d) => ({ ...d, intro: e.target.value }))}
-                  placeholder="자기소개 한 문단"
-                  className="mt-5 w-full min-h-[76px] p-3 border border-[#e0dccf] rounded-[9px] text-[13px] leading-[1.85] outline-none focus:border-brand resize-y"
-                />
-              ) : (
-                shown.intro && (
-                  <p className="mt-5 mb-0 text-[13px] text-[#4a483f] leading-[1.85]">
-                    {shown.intro}
-                  </p>
-                )
-              )}
-
-              {/* 핵심역량 */}
-              {on('핵심역량') && (
-                <div className="mt-6">
-                  <h3 className="m-0 mb-[14px] text-[16px] font-extrabold text-brand">핵심역량</h3>
-                  {editing ? (
-                    <input
-                      value={(shown.core ?? []).join(', ')}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          core: e.target.value
-                            .split(',')
-                            .map((x) => x.trim())
-                            .filter(Boolean),
-                        }))
-                      }
-                      placeholder="쉼표로 구분 (예: 문제 해결력, 백엔드 개발)"
-                      className={inputCls}
-                    />
-                  ) : (
-                    <div className="flex flex-wrap gap-[7px]">
-                      {(shown.core ?? []).map((c) => (
-                        <span
-                          key={c}
-                          className="text-[12px] font-semibold text-[#3a5a40] bg-[#eef2e8] border border-[#d7e0cd] px-[11px] py-[5px] rounded-[14px]"
-                        >
-                          {c}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 자유 서술 섹션들 */}
-              {TEXT_SECTIONS.filter(on).map((name) => (
-                <div key={name} className="mt-7">
-                  <h3 className="m-0 mb-[14px] text-[16px] font-extrabold text-brand">{name}</h3>
-                  {editing ? (
-                    <textarea
-                      value={shown.text?.[name] ?? ''}
-                      onChange={(e) => setText(name, e.target.value)}
-                      placeholder={`${name} 내용을 입력하세요`}
-                      className="w-full min-h-[120px] p-3 border border-[#e0dccf] rounded-[9px] text-[12.5px] leading-[1.8] outline-none focus:border-brand resize-y"
-                    />
-                  ) : shown.text?.[name]?.trim() ? (
-                    <p className="m-0 text-[12.5px] text-[#4a483f] leading-[1.8] whitespace-pre-wrap">
-                      {shown.text[name]}
-                    </p>
-                  ) : (
-                    <p className="m-0 text-[12px] text-[#c4c1b5]">
-                      아직 내용이 없습니다 — 편집을 눌러 작성하세요.
-                    </p>
-                  )}
-                </div>
-              ))}
             </Section>
 
             {/* 본문 아래 근거 경험카드는 제거했다(2026-07-29 지시) — 같은 카드를 우측 패널
@@ -554,7 +709,7 @@ export function ResumeView() {
               </p>
               {approved.length === 0 ? (
                 <p className="m-0 text-xs text-[#8a877d]">
-                  승인된 카드가 없습니다. <b>AI 경험카드 관리</b>에서 승인해 주세요.
+                  승인된 카드가 없습니다. <b>경험카드 관리</b>에서 승인해 주세요.
                 </p>
               ) : (
                 <div className="grid grid-cols-2 gap-[9px]">

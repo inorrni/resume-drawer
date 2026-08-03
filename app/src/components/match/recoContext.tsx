@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type ReactNode } from 'react'
-import type { CardMatch } from '@/api/match'
+import type { CardMatch, Citation } from '@/api/match'
 
 // 자소서 화면이 계산한 **추천 근거 경험(EF5 결과)** 을 우측 패널이 함께 보기 위한 통로.
 //
@@ -21,6 +21,11 @@ export interface RecoState {
   loading: boolean
   /** 0건·오류 사유 */
   message: string | null
+  /**
+   * 현재 초안이 인용한 카드([C1] …). 2026-08-03 추가 —
+   * 본문의 `[C1]` 이 어느 경험카드인지 목록에서 바로 보이게 하려고 패널까지 흘려보낸다.
+   */
+  citations: Citation[]
   onTogglePick?: (id: string) => void
 }
 
@@ -31,6 +36,7 @@ export const emptyReco: RecoState = {
   terms: [],
   loading: false,
   message: null,
+  citations: [],
 }
 
 const Ctx = createContext<{ reco: RecoState; publish: (r: RecoState) => void }>({

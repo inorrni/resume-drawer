@@ -15,12 +15,15 @@ import {
   useUpsertQuestion,
 } from '@/hooks/useApplications'
 import { generateDocument, matchCards, type DraftResult } from '@/api/match'
+import { useSettings } from '@/hooks/useSettings'
 import type { QuestionArtifact } from '@/api/applications'
 import { CARD_DRAG_TYPE, type CardDragPayload } from '@/components/match/MatchAside'
 import { useReco } from '@/components/match/recoContext'
+import { MatchFullView } from '@/components/match/MatchFullView'
 import { coverLetterItems } from '@/data/coverLetterItems'
 import { questionTerms } from '@/lib/questionTerms'
 import { friendlyError } from '@/lib/friendlyError'
+import { useHashParam } from '@/lib/useHashNav'
 
 // 진행 현황 번호 원형 배경색 (상태별).
 const progressDot: Record<string, string> = {
@@ -30,6 +33,13 @@ const progressDot: Record<string, string> = {
 }
 
 const DEFAULT_MAX = 800
+
+/**
+ * 본문에 이미 쓰인 가장 큰 인용 번호. 카드를 끌어다 넣을 때 그 문단의 `[C#]` 을
+ * 이 번호 뒤로 밀어 붙인다 — 같은 번호가 서로 다른 카드를 가리키면 근거 추적이 무너진다.
+ */
+const maxCiteNo = (s: string) =>
+  [...s.matchAll(/\[C(\d+)\]/g)].reduce((m, x) => Math.max(m, Number(x[1])), 0)
 
 /** 문항 진행 상태는 저장된 분량에서 파생한다(따로 상태 컬럼을 두지 않는다). */
 function qStatus(q: QuestionArtifact): '미작성' | '작성 중' | '완료' {
@@ -52,7 +62,7 @@ function shortLabel(text: string | null): string {
  * 목업(`matchData`)에서 남긴 것은 탭 라벨·상태 색상뿐이고, 수치는 전부 실데이터다.
  */
 export function MatchView() {
-  const [tab, setTab] = useState<MatchTab>('문항 목록')
+  const [tab, setTab] = useState<MatchTab>('문항별 작성')
 
   const { data: apps, isLoading: appsLoading, error: appsErr } = useApplications()
   const { data: jobs } = useJobs()
@@ -65,16 +75,29 @@ export function MatchView() {
   const [pickJob, setPickJob] = useState('')
   const [err, setErr] = useState<string | null>(null)
 
+  // 홈 '작성 중 자소서'에서 문항을 누르면 `#/match?app=<지원>&q=<문항>` 으로 들어온다.
+  // 그 지원·문항을 그대로 열어 준다(2026-08-03). 파라미터가 없으면 종전대로 최근 지원.
+  const appParam = useHashParam('app')[0]
+  const qParam = useHashParam('q')[0]
+
   // 첫 진입 시 최근 지원을 자동 선택.
   useEffect(() => {
+    if (appParam) return
     if (!appId && apps?.length) setAppId(apps[0].id)
-  }, [apps, appId])
+  }, [apps, appId, appParam])
+
+  useEffect(() => {
+    if (appParam) setAppId(appParam)
+  }, [appParam])
 
   const app = apps?.find((a) => a.id === appId) ?? null
   const jobId = app?.job_id ?? null
 
   const { data: questions } = useQuestions(appId)
-  const [qId, setQId] = useState<string | null>(null)
+  const [qId, setQId] = useState<string | null>(qParam)
+  useEffect(() => {
+    if (qParam) setQId(qParam)
+  }, [qParam])
   useEffect(() => {
     if (questions?.length && !questions.some((x) => x.id === qId)) setQId(questions[0].id)
     if (!questions?.length) setQId(null)
@@ -84,10 +107,27 @@ export function MatchView() {
   // 문항이 묻는 것도 요구용어로 넘긴다 — 그래야 문항마다 다른 근거 카드가 붙는다.
   const terms = useMemo(() => questionTerms(q?.question_text ?? ''), [q?.question_text])
 
+  /**
+   * 2026-08-03: 설정 화면의 값을 **실제로 쓴다**.
+   * 그 전에는 `rd_settings` 에 저장만 되고 아무 데서도 읽지 않아, 슬라이더를 움직여도
+   * 결과가 하나도 달라지지 않았다(설정 페이지 정합성 점검에서 발견).
+   */
+  const { data: aiSettings } = useSettings()
+
   // EF5. 문항을 바꾸면 키가 바뀌어 자동으로 다시 계산된다(LLM 미사용이라 저렴하다).
+  const topK = aiSettings?.top_k ?? 5
+  /**
+   * 임계값은 **EF5 척도(태그 교집합 비율)** 로 클램프한다.
+   * 2026-08-03 사고: rd_settings 의 기본 0.75(임베딩 유사도 기준)를 그대로 넘겨
+   * `hits/요구용어 수 >= 0.75` 가 되면서 통과 카드가 사라져 매칭 리포트가 0% 가 됐다.
+   * 마이그레이션(settings_threshold_scale)이 값을 되돌리지만, 옛 값이 남은 브라우저에서도
+   * 0% 로 보이지 않게 여기서 한 번 더 막는다.
+   */
+  const threshold = Math.min(0.5, aiSettings?.threshold ?? 0.1)
   const match = useQuery({
-    queryKey: ['match', jobId, terms.join('|')],
-    queryFn: () => matchCards(jobId!, { topK: 5, questionKeywords: terms }),
+    // 원본: queryKey ['match', jobId, terms], matchCards(jobId!, { topK: 5, … }) — 5 고정
+    queryKey: ['match', jobId, terms.join('|'), topK, threshold],
+    queryFn: () => matchCards(jobId!, { topK, threshold, questionKeywords: terms }),
     enabled: !!jobId,
     staleTime: 5 * 60_000,
     retry: false,
@@ -110,8 +150,27 @@ export function MatchView() {
   useEffect(() => {
     const row = questions?.find((x) => x.id === qId)
     setDraft(row?.content_md ?? '')
-    setGen(null)
-    setAiDraft(null)
+    // 2026-08-03: 예전에는 `setGen(null)` 이라, 초안을 만든 뒤 화면을 옮겼다 오면 본문만 남고
+    // **근거 인용·보완 필요·노트가 통째로 사라졌다**. 이제 저장된 gen_meta 에서 되살린다.
+    // 원본: setGen(null)
+    const meta = row?.gen_meta
+    setGen(
+      meta?.citations?.length || meta?.needs_supplement?.length || meta?.note
+        ? {
+            draft_md: row?.content_md ?? '',
+            char_count: (row?.content_md ?? '').length,
+            max_chars: row?.max_chars ?? DEFAULT_MAX,
+            citations: meta.citations ?? [],
+            needs_supplement: meta.needs_supplement ?? [],
+            ai_generated: row?.ai_generated ?? false,
+            doc_type: 'coverletter',
+            question_no: row?.question_no ?? null,
+            note: meta.note ?? null,
+          }
+        : null,
+    )
+    // 저장 당시 AI 초안이었다면 그 본문이 곧 AI 출력이다 — US8 표기를 복원한다.
+    setAiDraft(row?.ai_generated ? (row.content_md ?? '') : null)
     setGenErr(null)
     setSaveMsg(null)
     // 문항을 바꿀 때만 초기화한다(저장 후 목록이 갱신될 때 편집 중인 글을 날리지 않게).
@@ -125,8 +184,12 @@ export function MatchView() {
   const draftRef = useRef<HTMLTextAreaElement>(null)
   const [dropping, setDropping] = useState(false)
 
-  /** 커서 위치에 문장을 끼워 넣는다(끝에 붙이면 문단 흐름이 깨진다). */
-  const insertAtCursor = (text: string) => {
+  /**
+   * 커서 위치에 문장을 끼워 넣는다(끝에 붙이면 문단 흐름이 깨진다).
+   * 2026-08-02: **삽입 후 본문을 돌려준다** — 호출자가 그 값으로 `aiDraft` 를 맞춰야
+   * AI 가 쓴 문단이 '본인 확정본'으로 기록되지 않는다(아래 `onDropCards` 참조).
+   */
+  const insertAtCursor = (text: string): string => {
     const el = draftRef.current
     const cur = draft
     const at = el ? (el.selectionStart ?? cur.length) : cur.length
@@ -141,6 +204,7 @@ export function MatchView() {
       el?.focus()
       el?.setSelectionRange(pos, pos)
     })
+    return next
   }
 
   /**
@@ -167,6 +231,8 @@ export function MatchView() {
         applicationId: appId,
         cardIds: payload.ids,
         mode: 'segment',
+        // 설정 화면의 Temperature 를 그대로 태운다(2026-08-03 — 전에는 EF 기본값 0.3 고정).
+        temperature: aiSettings?.temperature,
         question: {
           no: q.question_no ?? undefined,
           text: q.question_text ?? '',
@@ -174,7 +240,42 @@ export function MatchView() {
           max_chars: Math.max(200, max - draftChars),
         },
       })
-      insertAtCursor(r.draft_md)
+      // 2026-08-02: 예전에는 `insertAtCursor(r.draft_md)` 한 줄이었다. 그러면 세 가지가 깨진다 —
+      //  ① 문단의 [C#] 이 **그 문단에 넘긴 카드 기준 1번부터**라 본문의 [C1] 과 다른 카드를
+      //     가리키면서 번호가 충돌한다(근거 역추적이 불가능해진다).
+      //  ② 인용이 `gen.citations` 에 안 들어가 근거 칩·저장(`cited_card_ids`)에서 빠진다.
+      //  ③ `draft !== aiDraft` 가 되어 **AI 가 쓴 문단인데 '본인 확정본'으로 저장**된다(US8 위반).
+      // 아래 세 블록이 각각에 대응한다.
+      // 원본: insertAtCursor(r.draft_md)
+
+      // ① 본문에 이미 쓰인 최대 번호 뒤로 밀어 번호를 다시 매긴다.
+      const base = maxCiteNo(draft)
+      const remap = new Map<number, number>()
+      const para = r.draft_md.replace(/\[C(\d+)\]/g, (_m, n) => {
+        const i = Number(n)
+        if (!remap.has(i)) remap.set(i, base + remap.size + 1)
+        return `[C${remap.get(i)}]`
+      })
+
+      // ③ 사용자가 직접 쓴 부분이 아직 없으면(빈 본문이거나 AI 출력 그대로) 삽입 뒤에도
+      //    본문 전체가 AI 출력이다 — 'AI 초안' 표시를 유지한다. 손댄 뒤라면 '편집 중'이 맞다.
+      const stillAi = draft.trim() === '' || (aiDraft !== null && draft === aiDraft)
+      const next = insertAtCursor(para)
+      if (stillAi) setAiDraft(next)
+
+      // ② 새 번호로 인용을 누적한다.
+      const added = r.citations.flatMap((c) => {
+        const no = remap.get(Number(c.marker.replace(/^C/, '')))
+        return no ? [{ ...c, marker: `C${no}` }] : []
+      })
+      const merged: DraftResult = gen
+        ? { ...gen, citations: [...gen.citations, ...added] }
+        : { ...r, draft_md: next, citations: added }
+      setGen(merged)
+      // 삽입한 문단과 그 근거도 바로 남긴다(2026-08-03).
+      await persistQuestion({ content: next, gen: merged, aiGenerated: stillAi }).catch((e) =>
+        setSaveMsg(friendlyError(e)),
+      )
     } catch (e) {
       setGenErr(e instanceof Error ? e.message : String(e))
     } finally {
@@ -194,6 +295,16 @@ export function MatchView() {
   const reqTerms = match.data?.req_terms ?? []
   const coverage = reqTerms.length ? Math.round((covered.size / reqTerms.length) * 100) : 0
   const unmet = match.data?.unmet ?? []
+  /**
+   * 리포트를 **충족 / 보완 필요** 두 묶음으로 나눈다(2026-08-03 요청).
+   * 기준은 요구용어 목록 하나다 — EF5 의 `unmet` 만 쓰면 요구용어에 없는 항목이 섞여
+   * 두 묶음의 합이 전체와 맞지 않는다. `unmet` 에만 있는 것은 뒤에 이어 붙인다.
+   */
+  const metTerms = reqTerms.filter((t) => covered.has(t))
+  const gapTerms = [
+    ...reqTerms.filter((t) => !covered.has(t)),
+    ...unmet.filter((t) => !reqTerms.includes(t)),
+  ]
 
   // ── 추천 근거 경험을 우측 패널로 ──
   // 목록도 체크 상태도 주인은 여기다(초안 생성이 `picked` 를 그대로 쓴다). 패널은 그리고 토글만 한다.
@@ -204,6 +315,8 @@ export function MatchView() {
       picked,
       questionLabel: q ? `${q.question_no}. ${shortLabel(q.question_text)}` : null,
       terms,
+      // 초안이 인용한 카드 번호를 패널 목록에 붙이려고 함께 보낸다(2026-08-03).
+      citations: gen?.citations ?? [],
       loading: match.isLoading,
       message: match.error
         ? match.error instanceof Error
@@ -217,7 +330,7 @@ export function MatchView() {
     })
     // publish 는 setState 라 안정적이다(의존성에 넣으면 매 렌더 재실행된다).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [match.data, match.isLoading, match.error, picked, q, terms])
+  }, [match.data, match.isLoading, match.error, picked, q, terms, gen])
 
   async function addApplication() {
     if (!pickJob) return
@@ -271,6 +384,7 @@ export function MatchView() {
         applicationId: appId,
         cardIds: picked,
         unmet,
+        temperature: aiSettings?.temperature,
         question: {
           no: q.question_no ?? undefined,
           text: q.question_text ?? '',
@@ -280,6 +394,10 @@ export function MatchView() {
       setGen(r)
       setDraft(r.draft_md)
       setAiDraft(r.draft_md)
+      // 생성 즉시 남긴다 — '저장'을 누르기 전에 화면을 옮겨도 근거가 살아 있어야 한다.
+      await persistQuestion({ content: r.draft_md, gen: r, aiGenerated: true }).catch((e) =>
+        setSaveMsg(friendlyError(e)),
+      )
     } catch (e) {
       setGenErr(e instanceof Error ? e.message : String(e))
     } finally {
@@ -287,20 +405,47 @@ export function MatchView() {
     }
   }
 
+  /**
+   * 문항 행에 지금 상태를 그대로 써 넣는다.
+   *
+   * 2026-08-03: '저장'뿐 아니라 **초안 생성·카드 삽입 직후에도** 부른다. 예전에는 생성 결과가
+   * 화면 state 에만 있어서, 저장을 누르기 전에 다른 화면으로 가면 근거 인용·보완 필요·노트가
+   * 통째로 사라졌다(요청). `gen_meta` 로 함께 남겨 문항을 다시 열면 복원된다.
+   */
+  async function persistQuestion(opts: {
+    content: string
+    gen: DraftResult | null
+    aiGenerated: boolean
+    bumpVersion?: boolean
+  }) {
+    if (!q || !appId) return
+    await upsertQ.mutateAsync({
+      application_id: appId,
+      question_no: q.question_no ?? 1,
+      question_text: q.question_text ?? '',
+      max_chars: q.max_chars ?? DEFAULT_MAX,
+      content_md: opts.content,
+      cited_card_ids: opts.gen?.citations.map((c) => c.card_id) ?? q.cited_card_ids ?? [],
+      ai_generated: opts.aiGenerated,
+      version: (q.version ?? 1) + (opts.bumpVersion ? 1 : 0),
+      gen_meta: {
+        citations: opts.gen?.citations ?? [],
+        needs_supplement: opts.gen?.needs_supplement ?? [],
+        note: opts.gen?.note ?? null,
+      },
+    })
+  }
+
   async function onSave() {
     if (!q || !appId) return
     setSaveMsg(null)
     try {
-      await upsertQ.mutateAsync({
-        application_id: appId,
-        question_no: q.question_no ?? 1,
-        question_text: q.question_text ?? '',
-        max_chars: q.max_chars ?? DEFAULT_MAX,
-        content_md: draft,
-        cited_card_ids: gen?.citations.map((c) => c.card_id) ?? q.cited_card_ids ?? [],
-        // AI 출력을 그대로 저장하면 AI 초안, 손대서 저장하면 본인이 확정한 글이다(US8).
-        ai_generated: isAiDraft,
-        version: (q.version ?? 1) + (gen ? 1 : 0),
+      // AI 출력을 그대로 저장하면 AI 초안, 손대서 저장하면 본인이 확정한 글이다(US8).
+      await persistQuestion({
+        content: draft,
+        gen,
+        aiGenerated: isAiDraft,
+        bumpVersion: !!gen,
       })
       setSaveMsg(isAiDraft ? 'AI 초안으로 저장했어요.' : '본인 확정본으로 저장했어요.')
     } catch (e) {
@@ -462,10 +607,27 @@ export function MatchView() {
         className="border-b border-card mb-5"
       />
 
-      {tab !== '문항 목록' ? (
-        <Section className="p-8 text-center text-[13px] text-[#8a877d]">
-          {tab} 화면은 준비 중입니다.
-        </Section>
+      {/* 원본 — 구현되지 않은 탭 3개를 한 줄로 막던 코드(2026-08-02 이전):
+          {tab !== '문항 목록' ? (<Section …>{tab} 화면은 준비 중입니다.</Section>) : … }
+          `매칭 리포트`·`자소서 초안` 탭은 내용이 이미 아래 3열에 있어 지웠고,
+          `최종 문서` 는 `전체 보기` 로 이름을 바꿔 실제로 만들었다. */}
+      {tab === '전체 보기' ? (
+        !appId ? (
+          <Section className="p-8 text-center text-[13px] text-[#8a877d]">
+            지원 공고를 추가하면 작성한 자소서를 여기서 모아 볼 수 있습니다.
+          </Section>
+        ) : (
+          <MatchFullView
+            questions={questions ?? []}
+            jobLabel={
+              app?.job ? [app.job.company, app.job.title].filter(Boolean).join(' · ') : null
+            }
+            onEdit={(id) => {
+              setQId(id)
+              setTab('문항별 작성')
+            }}
+          />
+        )
       ) : !appId ? (
         <Section className="p-8 text-center text-[13px] text-[#8a877d]">
           지원 공고를 추가하면 문항·매칭·초안이 여기에 표시됩니다.
@@ -768,7 +930,15 @@ export function MatchView() {
                 </span>
               </div>
 
-              <div className="flex items-center gap-[18px] mb-[18px]">
+              {/* 2026-08-03: 도넛 옆 설명 3줄 제거(요청). 같은 숫자가 아래 두 묶음의
+                  머리에 그대로 나오므로 두 번 말할 필요가 없다.
+                  원본:
+                  <div className="flex-1 flex flex-col gap-[6px] text-[11.5px] text-[#5a5647]">
+                    <div>요구용어 <b>{reqTerms.length}</b>개 중 <b>{covered.size}</b>개 충족</div>
+                    <div>근거 카드 <b>{match.data?.matches.length ?? 0}</b>장 · 승인 카드 <b>{match.data?.approved_cards ?? 0}</b>장</div>
+                    <div className="text-[#8a877d]">임계값 {match.data?.threshold ?? 0.1} · 태그 교집합 기준</div>
+                  </div> */}
+              <div className="flex justify-center mb-[18px]">
                 <div
                   className="relative w-[84px] h-[84px] flex-none rounded-full grid place-items-center"
                   style={{
@@ -784,52 +954,65 @@ export function MatchView() {
                     </div>
                   </div>
                 </div>
-                <div className="flex-1 flex flex-col gap-[6px] text-[11.5px] text-[#5a5647]">
-                  <div>
-                    요구용어 <b>{reqTerms.length}</b>개 중 <b>{covered.size}</b>개 충족
-                  </div>
-                  <div>
-                    근거 카드 <b>{match.data?.matches.length ?? 0}</b>장 · 승인 카드{' '}
-                    <b>{match.data?.approved_cards ?? 0}</b>장
-                  </div>
-                  <div className="text-[#8a877d]">
-                    임계값 {match.data?.threshold ?? 0.1} · 태그 교집합 기준
-                  </div>
-                </div>
               </div>
 
+              {/* 2026-08-03: 한 덩어리였던 '요구용어 충족 현황'을 **충족 / 보완 필요** 두 묶음으로
+                  나눴다(요청). 예전에는 색만 다른 칩이 섞여 있어 무엇이 비었는지 한눈에 안 들어왔고,
+                  보완 필요는 아래 문장형 안내에 또 한 번 나열돼 같은 정보가 두 곳에 있었다.
+                  원본:
+                  <div className="text-[12.5px] font-bold text-heading mb-[10px]">요구용어 충족 현황</div>
+                  <div className="flex flex-wrap gap-[6px] mb-4">
+                    {reqTerms.map((t) => { const hit = covered.has(t); … })}
+                  </div>
+                  {unmet.length > 0 && (<div …>대응 경험이 없는 요구항목 {unmet.length}개 — … {unmet.join(', ')}</div>)} */}
               {reqTerms.length > 0 && (
                 <>
-                  <div className="text-[12.5px] font-bold text-heading mb-[10px]">
-                    요구용어 충족 현황
+                  <div className="flex items-baseline gap-2 mb-[10px]">
+                    <span className="text-[12.5px] font-bold text-brand">요구용어 충족</span>
+                    <span className="text-[11px] text-[#8a877d]">
+                      {metTerms.length} / {reqTerms.length}
+                    </span>
                   </div>
-                  <div className="flex flex-wrap gap-[6px] mb-4">
-                    {reqTerms.map((t) => {
-                      const hit = covered.has(t)
-                      return (
+                  {metTerms.length > 0 ? (
+                    <div className="flex flex-wrap gap-[6px] mb-4">
+                      {metTerms.map((t) => (
                         <span
                           key={t}
-                          className={cn(
-                            'text-[11px] font-semibold px-[10px] py-[3px] rounded-[13px] border',
-                            hit
-                              ? 'text-brand bg-[#eef2e8] border-[#d7e0cd]'
-                              : 'text-[#9a978d] bg-[#f7f6f1] border-[#e6e2d6]',
-                          )}
+                          className="text-[11px] font-semibold px-[10px] py-[3px] rounded-[13px] border text-brand bg-[#eef2e8] border-[#d7e0cd]"
                         >
-                          {hit ? '✓ ' : '· '}
-                          {t}
+                          ✓ {t}
                         </span>
-                      )
-                    })}
-                  </div>
-                </>
-              )}
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="m-0 mb-4 text-[11.5px] text-[#8a877d]">
+                      아직 덮은 요구용어가 없습니다.
+                    </p>
+                  )}
 
-              {unmet.length > 0 && (
-                <div className="px-3 py-2 rounded-[9px] bg-[#faf6ea] border border-[#ece2c8] text-[11.5px] text-[#8a6d2c] leading-[1.6]">
-                  대응 경험이 없는 요구항목 {unmet.length}개 — 억지로 쓰지 않고 보완 필요로
-                  남깁니다: {unmet.join(', ')}
-                </div>
+                  <div className="flex items-baseline gap-2 mb-[10px]">
+                    <span className="text-[12.5px] font-bold text-[#8a6d2c]">보완 필요</span>
+                    <span className="text-[11px] text-[#8a877d]">
+                      {gapTerms.length}개 · 대응 경험 없음
+                    </span>
+                  </div>
+                  {gapTerms.length > 0 ? (
+                    <div className="flex flex-wrap gap-[6px] mb-1">
+                      {gapTerms.map((t) => (
+                        <span
+                          key={t}
+                          className="text-[11px] font-semibold px-[10px] py-[3px] rounded-[13px] border text-[#8a6d2c] bg-[#faf6ea] border-[#ece2c8]"
+                        >
+                          · {t}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="m-0 text-[11.5px] text-[#5a7a5f]">
+                      모든 요구용어에 대응 경험이 있습니다.
+                    </p>
+                  )}
+                </>
               )}
               {match.data?.note && (
                 <div className="mt-3 px-3 py-2 rounded-[9px] bg-[#f3f1ea] text-[11.5px] text-[#7c7a70] leading-[1.6]">

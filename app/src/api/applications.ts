@@ -10,10 +10,21 @@ export interface ApplicationWithJob extends Application {
  * 문항 1개 = 산출물 1행. `question_no`·`question_text`·`max_chars` 는
  * 마이그레이션 `match_engine` 에서 추가한 컬럼이다.
  */
+/**
+ * EF6 생성 결과 중 **본문이 아닌 것**. 화면 state 로만 갖고 있으면 화면을 옮기는 순간
+ * 근거 인용·보완 필요·노트가 사라진다(2026-08-03). `gen_meta` 컬럼에 그대로 담는다.
+ */
+export interface GenMeta {
+  citations?: { marker: string; card_id: string; title: string }[]
+  needs_supplement?: string[]
+  note?: string | null
+}
+
 export interface QuestionArtifact extends ApplicationArtifact {
   question_no: number | null
   question_text: string | null
   max_chars: number | null
+  gen_meta: GenMeta | null
 }
 
 export async function listApplications(): Promise<ApplicationWithJob[]> {
@@ -85,6 +96,8 @@ export type QuestionInput = {
   cited_card_ids?: string[]
   ai_generated?: boolean
   version?: number
+  /** 근거 인용·보완 필요·노트. 넘기지 않으면 기존 값을 덮어쓰지 않도록 호출부에서 채운다. */
+  gen_meta?: GenMeta
 }
 
 /**

@@ -1,43 +1,48 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { cn } from '@/lib/cn'
-import { useHashParam } from '@/lib/useHashNav'
 import { EVENT_STYLES } from '@/data/mockData'
 import type { CalEvent } from '@/types'
 import type { Job } from '@/types/domain'
+import type { Memo } from '@/api/memos'
+import { ymd } from './calDate'
+import { urgencyColor } from './DayMarks'
 
 // 월간 뷰 — **실제 날짜 격자**.
 //
 // 예전에는 1~35 를 그린 목업이었다(10일 강조·8~14일 점이 하드코딩).
-// 지금은 실제 달을 그리고 그 위에 두 가지를 얹는다:
+// 지금은 실제 달을 그리고 그 위에 세 가지를 얹는다:
 //   · 공고 **마감일**(rd_jobs.deadline) — 누르면 공고 상세로 간다
-//   · 내 일정(rd_events) — 요일 기반이라 그 요일마다 반복 표시된다
+//   · 공고 **메모**(rd_memos.due_date)  — 누르면 그 공고 상세로 간다 (2026-08-03)
+//   · 내 **일정**(rd_events)            — 그 날짜에 한 번만 (2026-08-03)
 // 홈에 따로 있던 "공고 마감 일정" 섹션은 이 뷰로 합쳤다.
+//
+// 2026-08-03 이전에는 일정에 날짜가 없어 **요일로 매핑**했다. 한 번짜리 일정이
+// 매주 그 요일마다 반복 표시되던 원인이다. 원본:
+//   const byWeekday = useMemo(() => { ...e.day 로 Map<number, CalEvent[]> ... }, [events])
+//   const evs = c.muted ? [] : (byWeekday.get(i % 7) ?? [])
+// 달 이동(cursor)도 이 뷰가 자체 state 로 갖고 있었는데, 네 뷰가 같은 날짜를 보도록
+// Calendar 로 올렸다(원본: const [cursor, setCursor] = useState(() => new Date())).
 
 const MONTH_DOW = ['일', '월', '화', '수', '목', '금', '토']
 
-/** 마감까지 남은 일수로 색을 정한다(공고 목록 표와 같은 기준). */
-function urgencyColor(deadline: string): string {
-  const d = Math.ceil((new Date(deadline).getTime() - Date.now()) / 86400000)
-  if (d < 0) return '#b3b0a5'
-  if (d <= 7) return '#c4472f'
-  if (d <= 30) return '#a07d2c'
-  return '#3a5a40'
+const MEMO_DOT: Record<string, string> = {
+  yellow: '#e2c94e',
+  green: '#6f8f66',
+  beige: '#cdae7d',
 }
-
-const ymd = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 interface Props {
+  date: Date
   jobs: Job[]
   events: CalEvent[]
+  memos: Memo[]
+  onJob: (id: string) => void
+  onPickDay: (d: Date) => void
 }
 
-export function MonthView({ jobs, events }: Props) {
-  const [, setJobDetail] = useHashParam('job')
-  const [cursor, setCursor] = useState(() => new Date())
-
-  const year = cursor.getFullYear()
-  const month = cursor.getMonth()
+export function MonthView({ date, jobs, events, memos, onJob, onPickDay }: Props) {
+  const year = date.getFullYear()
+  const month = date.getMonth()
   const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`
 
   // 날짜 → 그 날 마감인 공고
@@ -53,16 +58,28 @@ export function MonthView({ jobs, events }: Props) {
     return m
   }, [jobs])
 
-  // 요일 → 내 일정(rd_events 는 요일 기반이라 매주 반복된다)
-  const byWeekday = useMemo(() => {
-    const m = new Map<number, CalEvent[]>()
+  // 날짜 → 내 일정
+  const evByDate = useMemo(() => {
+    const m = new Map<string, CalEvent[]>()
     for (const e of events) {
-      const list = m.get(e.day)
+      const list = m.get(e.date)
       if (list) list.push(e)
-      else m.set(e.day, [e])
+      else m.set(e.date, [e])
     }
     return m
   }, [events])
+
+  // 날짜 → 공고 메모
+  const memoByDate = useMemo(() => {
+    const m = new Map<string, Memo[]>()
+    for (const x of memos) {
+      if (!x.due_date) continue
+      const list = m.get(x.due_date)
+      if (list) list.push(x)
+      else m.set(x.due_date, [x])
+    }
+    return m
+  }, [memos])
 
   const firstDow = new Date(year, month, 1).getDay()
   const daysInMonth = new Date(year, month + 1, 0).getDate()
@@ -83,28 +100,14 @@ export function MonthView({ jobs, events }: Props) {
   })
 
   const monthJobCount = jobs.filter((j) => j.deadline?.slice(0, 7) === monthKey).length
+  const monthEventCount = events.filter((e) => e.date.slice(0, 7) === monthKey).length
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-[10px]">
-        <button
-          onClick={() => setCursor(new Date(year, month - 1, 1))}
-          className="w-7 h-7 grid place-items-center rounded-md text-[#8a877d] cursor-pointer hover:bg-[#f3f1ea]"
-        >
-          ‹
-        </button>
-        <div className="flex items-baseline gap-2">
-          <span className="text-[14px] font-bold text-heading">
-            {year}년 {month + 1}월
-          </span>
-          <span className="text-[11.5px] text-[#8a877d]">공고 마감 {monthJobCount}건</span>
-        </div>
-        <button
-          onClick={() => setCursor(new Date(year, month + 1, 1))}
-          className="w-7 h-7 grid place-items-center rounded-md text-[#8a877d] cursor-pointer hover:bg-[#f3f1ea]"
-        >
-          ›
-        </button>
+      <div className="flex items-baseline justify-center gap-2 mb-[10px] text-[11.5px] text-[#8a877d]">
+        <span>공고 마감 {monthJobCount}건</span>
+        <span>·</span>
+        <span>내 일정 {monthEventCount}건</span>
       </div>
 
       <div className="grid grid-cols-7 mb-[6px]">
@@ -124,14 +127,19 @@ export function MonthView({ jobs, events }: Props) {
       <div className="grid grid-cols-7 gap-1">
         {cells.map((c, i) => {
           const hits = c.key ? (byDate.get(c.key) ?? []) : []
-          const evs = c.muted ? [] : (byWeekday.get(i % 7) ?? [])
+          const evs = c.key ? (evByDate.get(c.key) ?? []) : []
+          const notes = c.key ? (memoByDate.get(c.key) ?? []) : []
           const isToday = c.key === todayKey
           return (
             <div
               key={i}
+              onClick={() => c.key && onPickDay(new Date(year, month, Number(c.label)))}
+              title={c.key ? '이 날 일간 뷰로' : undefined}
               className={cn(
                 'min-h-[68px] rounded-lg px-[5px] pt-[5px] pb-1 flex flex-col gap-[2px] text-[12px] font-semibold overflow-hidden',
-                c.muted ? 'bg-[#fcfbf7] text-[#c9c6bb]' : 'bg-[#faf9f4] text-[#4a483f]',
+                c.muted
+                  ? 'bg-[#fcfbf7] text-[#c9c6bb]'
+                  : 'bg-[#faf9f4] text-[#4a483f] cursor-pointer hover:bg-[#f3f1ea]',
               )}
             >
               <span
@@ -147,7 +155,10 @@ export function MonthView({ jobs, events }: Props) {
               {hits.slice(0, 2).map((j) => (
                 <span
                   key={j.id}
-                  onClick={() => setJobDetail(j.id)}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    onJob(j.id)
+                  }}
                   title={`${j.company ?? ''} ${j.title} — 마감`}
                   className="block truncate text-[9.5px] font-semibold text-white px-[4px] py-[1px] rounded-[3px] cursor-pointer hover:brightness-110"
                   style={{ background: urgencyColor(j.deadline!) }}
@@ -164,12 +175,41 @@ export function MonthView({ jobs, events }: Props) {
                 </span>
               )}
 
-              {/* 내 일정(요일 반복) */}
-              {evs.slice(0, 1).map((e, k) => (
+              {/* 공고 메모 — 누르면 그 공고 상세로 */}
+              {notes.slice(0, 1).map((m) => (
                 <span
-                  key={k}
-                  title={`${e.title} ${e.time}`}
-                  className="flex items-center gap-[3px] text-[9.5px] font-medium text-[#6a675e] truncate"
+                  key={m.id}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    if (m.job_id) onJob(m.job_id)
+                  }}
+                  title={m.body || m.title}
+                  className={cn(
+                    'flex items-center gap-[3px] text-[9.5px] font-medium text-[#6a675e] truncate',
+                    m.job_id && 'cursor-pointer hover:text-ink',
+                  )}
+                >
+                  <span
+                    className="w-[5px] h-[5px] rounded-[1px] flex-none"
+                    style={{ background: MEMO_DOT[m.color] ?? '#e2c94e' }}
+                  />
+                  {m.title || m.body}
+                </span>
+              ))}
+
+              {/* 내 일정 — 그 날짜에 한 번만 */}
+              {evs.slice(0, 2).map((e) => (
+                <span
+                  key={e.id}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    if (e.jobId) onJob(e.jobId)
+                  }}
+                  title={`${e.title} ${e.allDay ? '종일' : e.time}`}
+                  className={cn(
+                    'flex items-center gap-[3px] text-[9.5px] font-medium text-[#6a675e] truncate',
+                    e.jobId && 'cursor-pointer hover:text-ink',
+                  )}
                 >
                   <span
                     className="w-[5px] h-[5px] rounded-full flex-none"
@@ -178,13 +218,19 @@ export function MonthView({ jobs, events }: Props) {
                   {e.title}
                 </span>
               ))}
+              {evs.length > 2 && (
+                <span className="text-[9.5px] font-medium text-[#8a877d]">
+                  +{evs.length - 2}건
+                </span>
+              )}
             </div>
           )
         })}
       </div>
 
       <div className="mt-3 text-[11px] text-[#a8a599]">
-        색 막대 = 공고 마감(빨강 = D-7 이내). 클릭하면 공고 상세로 이동합니다. · 점 = 내 일정(요일 반복)
+        색 막대 = 공고 마감(빨강 = D-7 이내) · 동그란 점 = 내 일정 · 네모 점 = 공고 메모.
+        누르면 연결된 공고 상세로, 날짜 칸을 누르면 그 날 일간 뷰로 갑니다.
       </div>
     </div>
   )
