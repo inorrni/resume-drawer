@@ -8,6 +8,9 @@ const P = (d: string) => <path key={d} d={d} />
 const C = (cx: number, cy: number, r: number) => (
   <circle key={`c${cx}-${cy}-${r}`} cx={cx} cy={cy} r={r} />
 )
+const R = (x: number, y: number, w: number, h: number, r: number) => (
+  <rect key={`r${x}-${y}-${w}-${h}`} x={x} y={y} width={w} height={h} rx={r} />
+)
 
 interface IconDef {
   size: number
@@ -17,7 +20,9 @@ interface IconDef {
 }
 
 const DEFS = {
-  logo: { size: 22, sw: 1.7, body: <>{P('M4 8l8-4 8 4-8 4-8-4z')}{P('M4 8v8l8 4 8-4V8')}{P('M4 12l8 4 8-4')}</> },
+  // 2026-08-03 파비콘·OG 와 브랜드 마크를 2단 서랍장으로 통일. 되살릴 수 있게 기존 레이어(스택) 글리프를 남겨 둔다.
+  // logo: { size: 22, sw: 1.7, body: <>{P('M4 8l8-4 8 4-8 4-8-4z')}{P('M4 8v8l8 4 8-4V8')}{P('M4 12l8 4 8-4')}</> },
+  logo: { size: 22, sw: 1.7, body: <>{R(4, 3.5, 16, 17, 2.5)}{P('M4 12h16')}{P('M10 7.9h4')}{P('M10 16.4h4')}</> },
   home: { size: 19, sw: 1.7, body: <>{P('M3 11l9-7 9 7')}{P('M5 10v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9')}</> },
   layers: { size: 19, sw: 1.7, body: <>{P('M12 3l9 5-9 5-9-5 9-5z')}{P('M3 13l9 5 9-5')}{P('M3 17l9 5 9-5')}</> },
   check: { size: 19, sw: 1.7, body: <>{C(12, 12, 9)}{P('M8.5 12l2.5 2.5 4.5-5')}</> },
