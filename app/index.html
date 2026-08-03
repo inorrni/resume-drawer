@@ -4,6 +4,45 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>이력서랍 · Resume Drawer</title>
+    <meta
+      name="description"
+      content="흩어진 내 기록을 경험 단위로 정리해 두고, 실제 채용공고에 맞춰 지원서류를 조립하는 AI 도구."
+    />
+    <meta name="theme-color" content="#3a5a40" />
+
+    <!-- 파비콘. href 앞의 플레이스홀더는 vite 가 base('/resume-drawer/')로 치환한다. -->
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="%BASE_URL%favicon-32.png" />
+    <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
+
+    <!-- OG/트위터. 크롤러는 상대경로를 못 푸므로 절대 URL 로 박아 둔다.
+         배포 도메인이 바뀌면 아래 4곳(og:url, og:image, twitter:image, canonical)을 같이 고칠 것. -->
+    <link rel="canonical" href="https://inorrni.github.io/resume-drawer/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="이력서랍" />
+    <meta property="og:locale" content="ko_KR" />
+    <meta property="og:title" content="이력서랍 · Resume Drawer" />
+    <meta
+      property="og:description"
+      content="흩어진 내 기록을 경험 단위로 정리해 두고, 실제 채용공고에 맞춰 지원서류를 조립하는 AI 도구."
+    />
+    <meta property="og:url" content="https://inorrni.github.io/resume-drawer/" />
+    <meta property="og:image" content="https://inorrni.github.io/resume-drawer/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="이력서랍 — 내가 쌓아온 기록에서 이력서를 꺼내 쓴다"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="이력서랍 · Resume Drawer" />
+    <meta
+      name="twitter:description"
+      content="흩어진 내 기록을 경험 단위로 정리해 두고, 실제 채용공고에 맞춰 지원서류를 조립하는 AI 도구."
+    />
+    <meta name="twitter:image" content="https://inorrni.github.io/resume-drawer/og.png" />
+
     <link
       rel="stylesheet"
       href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css"
