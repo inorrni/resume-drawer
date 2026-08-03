@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="이력서랍">
-  <!-- 브랜드 올리브 그린 타일 + 서랍(레이어) 글리프. 글리프는 src/lib/icons.tsx 의 logo 와 동일한 path. -->
+  <!-- 브랜드 올리브 그린 타일 + 2단 서랍장 글리프.
+       16px 에서도 서랍장으로 읽히도록 칸/손잡이만 남긴 최소 형태. -->
   <rect width="64" height="64" rx="16" fill="#3a5a40"/>
   <g transform="translate(16 16) scale(1.3333)" fill="none" stroke="#eef0ea" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 8l8-4 8 4-8 4-8-4z"/>
-    <path d="M4 8v8l8 4 8-4V8"/>
-    <path d="M4 12l8 4 8-4"/>
+    <rect x="4" y="3.5" width="16" height="17" rx="2.5"/>
+    <path d="M4 12h16"/>
+    <path d="M10 7.9h4"/>
+    <path d="M10 16.4h4"/>
   </g>
 </svg>
